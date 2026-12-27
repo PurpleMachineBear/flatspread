@@ -137,7 +137,10 @@ function render(old) {
     $('optsNow').textContent = `${t('Book settings')}${t(': ')}${t(COLOR[o.color])} · ${t(PAGES[o.pages])} · ${t('{n} {n|correction|corrections}', { n: fixes })}`;
   }
   $('tools').hidden = !list.length;
-  $('warn').hidden = !toCheck.length; $('warnMsg').textContent = [lost && t('{n} {n|photo|photos} failed', { n: lost }), toCheck.length > lost && t('{n} {n|page|pages} to check', { n: toCheck.length - lost })].filter(Boolean).join(' · ');
+  // It comes and goes while photos are worked on: neither the buttons nor the pages may move.
+  const top = scroller.offsetTop; $('warn').hidden = !toCheck.length;
+  $('warnMsg').textContent = [lost && t('{n} {n|photo|photos} failed', { n: lost }), toCheck.length > lost && t('{n} {n|page|pages} to check', { n: toCheck.length - lost })].filter(Boolean).join(' · ');
+  if (!follow && !narrow.matches) scroller.scrollTop += scroller.offsetTop - top;
   fill(); grid(); stick(); picked(); steps(on);
   if (other) { news.clear(); newest = instead = ''; known = new Set((b?.shots || []).map(s => s.id)); missed.clear(); follow = on; if (on && !narrow.matches) toEnd(); else { scroller.scrollTop = 0; pill(); } }
   else arrivals(old, on);
@@ -533,7 +536,8 @@ function lastPane() {
   const s = newestShot(), box = $('lastPages'); $('last').hidden = !s || $('scan').hidden; if (!s) return;
   const xs = list.filter(x => x.s === s), fail = s.status === 'error', busy = !fail && s.made < 0, bad = xs.filter(flawed), again = s.id === newest && !!instead;
   $('lastName').textContent = t(again ? 'Retaken' : 'Last capture') + t(': ') + (busy ? t('In progress…') : fail ? t('Failed') : called(s.id));
-  $('lastNote').textContent = fail ? trouble(xs[0]) : bad.length ? `${t('Page {n}', { n: span(bad.map(x => x.no)) })}${t(': ')}${flaw(bad)}` : '';
+  // Two lines at most, else it moves the buttons below; all of it is in the viewer.
+  $('lastNote').title = $('lastNote').textContent = fail ? trouble(xs[0]) : bad.length ? `${t('Page {n}', { n: span(bad.map(x => x.no)) })}${t(': ')}${flaw(bad)}` : '';
   $('lastRe').disabled = S.scanner.status !== 'on' || S.scanner.retake === s.id;
   box.classList.toggle('busy', busy || s.status === 'queued'); box.classList.toggle('bad', fail || bad.length > 0);
   box.onclick = () => open(s.id);

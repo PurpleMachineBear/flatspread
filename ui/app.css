@@ -48,7 +48,7 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:1fr}body.scan main{g
 
 #pages{position:relative;display:flex;flex-direction:column;min-height:0;min-width:0}
 #warn{display:flex;gap:10px;align-items:center;padding:9px 16px;background:var(--warnbg);color:var(--warn)}#warnMsg{flex:1;font-weight:600}#warn button{color:var(--ink)}
-#last{padding:12px 16px 0;display:flex;flex-direction:column;gap:6px;flex:0 0 auto}#last h2{font-size:15px}#last .row{min-height:46px}#last h2{white-space:nowrap}#lastNote{overflow-wrap:anywhere;line-height:1.4}
+#last{padding:12px 16px 0;display:flex;flex-direction:column;gap:6px;flex:0 0 auto}#last h2{font-size:15px}#last .row{min-height:46px}#last h2{white-space:nowrap}#lastNote{overflow-wrap:anywhere;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #lastPages{border:0;background:none;padding:0;gap:0;height:min(34vh,320px);justify-content:center}#lastPages img{height:100%;width:auto;min-width:0;max-width:100%;object-fit:contain;border:1px solid var(--line);background:#fff;border-radius:2px}
 #lastPages.busy img{opacity:.5}#lastPages.bad img{border:2px solid var(--warn)}
 @media(max-height:720px){#lastPages{display:none}#last{padding-bottom:2px}}

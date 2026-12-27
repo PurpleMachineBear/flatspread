@@ -36,7 +36,9 @@ async function key(k, modifiers = 0, repeats = 0) {
 }
 const place = q => ev(`(() => { const e = ${q.startsWith('(') ? q : `document.querySelector(${JSON.stringify(q)})`}; if (!e) throw Error('missing ' + ${JSON.stringify(q)}); e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; if (e.disabled) throw Error('disabled ' + ${JSON.stringify(q)}); const top = document.elementFromPoint(x, y); if (!r.width || !(e.contains(top) || top?.contains(e))) throw Error('covered or hidden ' + ${JSON.stringify(q)} + ' by ' + top?.outerHTML.slice(0, 120)); return [x, y]; })()`);
 async function mouse(type, [x, y], more = {}) { await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, ...more }); }
-async function click(q, modifiers = 0) { const p = await place(q); await mouse('mouseMoved', p, { button: 'none' }); await mouse('mousePressed', p, { modifiers }); await mouse('mouseReleased', p, { modifiers }); }
+// Where something is once nothing moves any more: the list may still be scrolling.
+async function steady(q) { for (let p = await place(q); ;) { await ev('new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f)))'); const n = await place(q); if (n[0] === p[0] && n[1] === p[1]) return n; p = n; } }
+async function click(q, modifiers = 0) { const p = await steady(q); await mouse('mouseMoved', p, { button: 'none' }); await mouse('mousePressed', p, { modifiers }); await mouse('mouseReleased', p, { modifiers }); }
 let shots = 0;
 const picture = async name => { if (!pictures) return; mkdirSync(pictures, { recursive: true }); const r = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(pictures, `${String(++shots).padStart(2, '0')}-${name}.png`), Buffer.from(r.data, 'base64')); };
 const look = (width, height, dark = false) => Promise.all([send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }), send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] })]);
@@ -50,7 +52,8 @@ const clear = () => { for (const b of readdirSync(lib)) if (existsSync(join(lib,
 const total = () => ev('total'), idle = 'S.book && !S.book.shots.some(s => s.status === "queued") && !S.scanner.taking';
 const shoot = async () => { const k = await ev('S.book ? S.book.shots.length : 0'); await key(' '); await until(`S.book?.shots.length === ${k + 1} && ${idle}`); };
 const pg = no => `(list => $('grid').querySelector('[data-key="' + list.find(x => x.no === ${no}).key + '"]'))(list)`;
-const undo = async () => { await click('#undo'); await until(idle); await wait(250); };
+const undo = async () => { if (await shown('#undo')) await click('#undo'); else await key('z', process.platform === 'darwin' ? 4 : 2); // on a slow machine the message may be gone by now
+  await until(idle); await wait(250); };
 
 try {
   const url = await start(app, ['-library', lib, '-simulate', demo, '-no-window'], /http:\/\/\S+/);
@@ -187,11 +190,17 @@ try {
   });
   await test('a photo that failed is told apart from pages to check', async () => {
     const n = await ev('S.book.shots.length'), pages = await total();
+    // A warning moves neither the buttons nor the pages that somebody looks at, whether it comes or goes.
+    await ev('scroller.scrollTop = 300'); await until('!follow');
+    await ev('(window.places = () => [$("lastRe"), $("optsBtn"), $("size"), tileOf(watched)].map(e => Math.round(e.getBoundingClientRect().top)).join(" "), window.watched = [...$("grid").querySelectorAll(".pg")].find(e => e.getBoundingClientRect().top > scroller.getBoundingClientRect().top + 60).dataset.key)');
+    const [start, ...seen] = await ev('(() => { const keep = S, r = [places()]; for (const blurred of [true, false, true]) { const old = S; S = JSON.parse(JSON.stringify(keep)); for (const s of S.book.shots) { s.error = ""; for (const p of s.pages) Object.assign(p, { blurred: blurred && s === S.book.shots.at(-1), covered: false, glare: false, fine: false }); } S.gaps = []; render(old); r.push([$("warn").hidden, places()]); } const old = S; S = keep; render(old); r.push([false, places()]); return r; })()');
+    assert.deepEqual(seen, [[false, start], [true, start], [false, start], [false, start]]);
     await ev('(async () => { const c = Object.assign(document.createElement("canvas"), { width: 800, height: 600 }); c.getContext("2d").fillRect(0, 0, 800, 600); await fetch(`/api/books/${bookId}/import`, { method: "POST", body: await new Promise(f => c.toBlob(f, "image/jpeg")) }); })()'); await until(`S.book.shots.length === ${n + 1} && ${idle}`);
+    assert.equal(await ev('places()'), start); await ev('toEnd()');
     assert.match(await text('#warnMsg'), /^1 photo failed/); assert.equal(await total(), pages); assert.match(await text('#lastNote'), /^No page found/); await picture('failed');
     await click('#export'); assert.match(await text('#exWarn'), /^1 photo failed\. The pages will be missing\./); await picture('export-warning'); await click('#exCheck'); await until('$("viewer").open'); await ev('open(list.find(x => x.s.status === "error").key)'); assert.match(await text('#vCaps'), /^No page found/); await picture('failed-viewer'); await key('Delete'); await until(`S.book.shots.length === ${n}`); await key('Escape'); assert.equal(await ev('lost'), 0);
   });
-  await test('book settings are applied to every page', async () => { await click('#optsBtn'); await picture('settings'); await click('#opts [data-v=gray]'); await until(`S.book.options.color === 'gray' && ${idle}`, 180000); assert.match(await text('#optsNow'), /Gray/); await click('#opts [data-v=color]'); await until(`S.book.options.color === 'color' && ${idle}`, 180000); await key('Escape'); assert.equal(await shown('#opts'), false); });
+  await test('book settings are applied to every page', async () => { await click('#optsBtn'); await picture('settings'); await ev('window.tops = new Set, window.watch = setInterval(() => tops.add($("optsBtn").getBoundingClientRect().top), 5)'); await click('#opts [data-v=gray]'); await until(`S.book.options.color === 'gray' && ${idle}`, 180000); assert.match(await text('#optsNow'), /Gray/); await click('#opts [data-v=color]'); await until(`S.book.options.color === 'color' && ${idle}`, 180000); await ev('clearInterval(watch)'); assert.equal(await ev('tops.size'), 1); await key('Escape'); assert.equal(await shown('#opts'), false); });
   await test('the shutter works beside the open settings, and they close when the keyboard moves on', async () => {
     const n = await ev('S.book.shots.length'), o = await ev('JSON.stringify(S.book.options)'); await click('#optsBtn'); await key(' '); await until(`S.book.shots.length === ${n + 1} && ${idle}`); assert.equal(await ev('JSON.stringify(S.book.options)'), o); await key('Escape'); assert.equal(await shown('#opts'), false);
     await ev('$("gear").focus()'); await key('Tab'); await key('Tab', 8); await key('Enter'); assert.equal(await ev('document.activeElement.id + document.activeElement.matches(":focus-visible")'), 'langtrue'); await key('Tab'); assert.equal(await shown('#prefs'), true); await key('Tab'); assert.equal(await shown('#prefs'), false); assert.equal(await ev('document.activeElement.id'), 'gear'); await ev('document.activeElement.blur()');
