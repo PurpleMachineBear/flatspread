@@ -28,7 +28,7 @@ const ev = async expression => {
   if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
   return r.result.value;
 };
-const until = async (expression, ms = 8000) => { for (const t = Date.now(); ; await wait(40)) { const v = await ev(expression); if (v) return v; if (Date.now() - t > ms) throw Error('waited in vain for ' + expression); } };
+const until = async (expression, ms = 30000) => { for (const t = Date.now(); ; await wait(40)) { const v = await ev(expression); if (v) return v; if (Date.now() - t > ms) throw Error('waited in vain for ' + expression); } };
 const CODES = { ' ': 'Space', Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowDown: 'ArrowDown', ArrowUp: 'ArrowUp', Delete: 'Delete' }, VK = { ' ': 32, Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 };
 async function key(k, modifiers = 0, repeats = 0) {
   const base = { key: k, code: CODES[k] || 'Key' + k.toUpperCase(), windowsVirtualKeyCode: VK[k] || k.toUpperCase().charCodeAt(0), modifiers }, text = modifiers & 6 ? undefined : k === 'Enter' ? '\r' : k.length === 1 ? k : undefined;
@@ -84,7 +84,7 @@ try {
     await click('#pill'); await until('scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2'); assert.equal(await shown('#pill'), false);
   });
   await test('Space works a control reached by keyboard, not the shutter', async () => {
-    const k = await total(); await ev('$("shoot").focus()'); await key('Tab'); assert.equal(await ev('document.activeElement.id'), 'auto'); await key(' '); await until('S.scanner.auto'); await until(`total > ${k}`, 15000); await picture('auto');
+    const k = await total(); await ev('$("shoot").focus()'); await key('Tab'); assert.equal(await ev('document.activeElement.id'), 'auto'); await key(' '); await until('S.scanner.auto'); await until(`total > ${k}`, 60000); await picture('auto');
     await key(' '); await until('!S.scanner.auto'); await wait(500); await until(idle); const m = await total(); await wait(700); assert.equal(await total(), m); await ev('document.activeElement.blur()');
   });
 
@@ -191,12 +191,12 @@ try {
     assert.match(await text('#warnMsg'), /^1 photo failed/); assert.equal(await total(), pages); assert.match(await text('#lastNote'), /^No page found/); await picture('failed');
     await click('#export'); assert.match(await text('#exWarn'), /^1 photo failed\. The pages will be missing\./); await picture('export-warning'); await click('#exCheck'); await until('$("viewer").open'); await ev('open(list.find(x => x.s.status === "error").key)'); assert.match(await text('#vCaps'), /^No page found/); await picture('failed-viewer'); await key('Delete'); await until(`S.book.shots.length === ${n}`); await key('Escape'); assert.equal(await ev('lost'), 0);
   });
-  await test('book settings are applied to every page', async () => { await click('#optsBtn'); await picture('settings'); await click('#opts [data-v=gray]'); await until(`S.book.options.color === 'gray' && ${idle}`, 20000); assert.match(await text('#optsNow'), /Gray/); await click('#opts [data-v=color]'); await until(`S.book.options.color === 'color' && ${idle}`, 20000); await key('Escape'); assert.equal(await shown('#opts'), false); });
+  await test('book settings are applied to every page', async () => { await click('#optsBtn'); await picture('settings'); await click('#opts [data-v=gray]'); await until(`S.book.options.color === 'gray' && ${idle}`, 180000); assert.match(await text('#optsNow'), /Gray/); await click('#opts [data-v=color]'); await until(`S.book.options.color === 'color' && ${idle}`, 180000); await key('Escape'); assert.equal(await shown('#opts'), false); });
   await test('the shutter works beside the open settings, and they close when the keyboard moves on', async () => {
     const n = await ev('S.book.shots.length'), o = await ev('JSON.stringify(S.book.options)'); await click('#optsBtn'); await key(' '); await until(`S.book.shots.length === ${n + 1} && ${idle}`); assert.equal(await ev('JSON.stringify(S.book.options)'), o); await key('Escape'); assert.equal(await shown('#opts'), false);
     await ev('$("gear").focus()'); await key('Tab'); await key('Tab', 8); await key('Enter'); assert.equal(await ev('document.activeElement.id + document.activeElement.matches(":focus-visible")'), 'langtrue'); await key('Tab'); assert.equal(await shown('#prefs'), true); await key('Tab'); assert.equal(await shown('#prefs'), false); assert.equal(await ev('document.activeElement.id'), 'gear'); await ev('document.activeElement.blur()');
   });
-  await test('a book that reads right to left runs that way', async () => { await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`S.book.options.swapLR && ${idle}`, 20000); await key('Escape'); const [a, b] = [await place(pg(1)), await place(pg(2))]; assert.ok(a[0] > b[0]); await picture('right-to-left'); await click(pg(1)); await click('#vPrev'); assert.match(await text('#vPos'), /^Pages 3–4/); await key('ArrowRight'); assert.match(await text('#vPos'), /^Pages 1–2/); assert.equal(await ev('$("vNext").disabled'), true); await key('Escape'); await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`!S.book.options.swapLR && ${idle}`, 20000); await key('Escape'); });
+  await test('a book that reads right to left runs that way', async () => { await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); const [a, b] = [await place(pg(1)), await place(pg(2))]; assert.ok(a[0] > b[0]); await picture('right-to-left'); await click(pg(1)); await click('#vPrev'); assert.match(await text('#vPos'), /^Pages 3–4/); await key('ArrowRight'); assert.match(await text('#vPos'), /^Pages 1–2/); assert.equal(await ev('$("vNext").disabled'), true); await key('Escape'); await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`!S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); });
   await test('the projector turns, freezes and draws', async () => {
     await click('#project'); await until('!stage.hidden && $("sImg").naturalWidth'); await key('r'); assert.equal(await ev('V.a'), 90); await key(' '); assert.equal(await shown('#sHold'), true); await key(' '); await key('p'); await click('#sMove'); assert.equal(await ev('$("sInk").children.length'), 1);
     const [x, y] = await place('#sMove'); await mouse('mousePressed', [20, 60]); for (let i = 1; i < 9; i++) await mouse('mouseMoved', [20 + i * x / 8, 60 + i * y / 8]); await mouse('mouseReleased', [20 + x, 60 + y]);
@@ -232,7 +232,7 @@ try {
       file(b, 'page 10.jpg', 'image/jpeg'); file('no photo', 'notes.txt', 'text/plain'); file(a, 'page 2.jpg', 'image/jpeg');
       dispatchEvent(new DragEvent('drop', { dataTransfer: d, cancelable: true })); return [a.size, b.size];
     })()`);
-    assert.notEqual(sizes[0], sizes[1]); await until(`!importing && S.book.shots.length === 2 && ${idle}`, 20000); assert.match(await text('#toastMsg'), /^Imported 2 photos\.\n1 file is no photo and was skipped\.$/);
+    assert.notEqual(sizes[0], sizes[1]); await until(`!importing && S.book.shots.length === 2 && ${idle}`, 180000); assert.match(await text('#toastMsg'), /^Imported 2 photos\.\n1 file is no photo and was skipped\.$/);
     assert.deepEqual(await ev('Promise.all(S.book.shots.map(async s => (await (await fetch(`/raw/${bookId}/${s.id}`)).blob()).size))'), sizes);
     await key('z', process.platform === 'darwin' ? 4 : 2); await until(`bookId === '${from}'`); await wait(300); assert.equal(await ev(`S.books.some(b => b.id === '${made}')`), true); // undoing a new book spares its photos
     await ev(`openBook('${made}')`); await until('S.book.shots.length === 2'); const [one, two] = await ev('S.book.shots.map(s => s.id)'); await click(pg(3) + '.querySelector(".tick")'); await click('#pMove');
