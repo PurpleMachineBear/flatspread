@@ -218,6 +218,7 @@ new ResizeObserver(() => { fill(); stick(); }).observe(scroller);
 new ResizeObserver(stick).observe($('grid'));
 
 // Pages, in pairs as they lie in the book
+let picking = false; // whether a click selects, and does not open
 const sel = new Set(); let anchor = '', focusKey = '', base = []; // base: what was selected when the range began
 const cards = new Map();
 function fill() { // whole rows, close to the size asked for
@@ -276,24 +277,28 @@ function choose(key, how) {
   focusKey = key; grid(); picked(); tileOf(key)?.scrollIntoView({ block: 'nearest' }); // the bar below may have covered it
 }
 const tileOf = key => $('grid').querySelector(`[data-key="${key}"]`);
-function clear() { sel.clear(); anchor = ''; grid(); picked(); }
+function clear() { sel.clear(); anchor = ''; picking = false; grid(); picked(); }
+function chooseAll() { for (const x of list) sel.add(x.key); grid(); picked(); }
 // Removing and moving go by whole photos.
 const wantedPages = () => picks().filter(x => x.p && !x.p.hidden); // for the export
 const half = () => picks().some(x => list.some(y => y.s === x.s && !sel.has(y.key)));
 const shotsPicked = () => S.book.shots.map(s => s.id).filter(id => list.some(x => x.s.id === id && sel.has(x.key)));
 function picked() {
   const p = picks(), n = p.length, one = half();
-  document.body.classList.toggle('picking', n > 0); $('picked').hidden = !n; pill();
-  if (!n) return;
-  $('pickedN').textContent = t('{n} selected', { n });
-  $('pHide').textContent = t(p.every(x => !x.p || x.p.hidden) ? 'Include' : 'Exclude'); $('pHide').disabled = !p.some(x => x.p);
+  if (!list.length) picking = false;
+  const open = picking || n > 0;
+  document.body.classList.toggle('picking', open); $('picked').hidden = !open; $('pick').setAttribute('aria-pressed', open); pill();
+  if (!open) return;
+  $('pickedN').textContent = n ? t('{n} selected', { n }) : t('Click the pages you want');
+  $('pAll').disabled = n === list.length; $('pMove').disabled = $('pDel').disabled = !n;
+  $('pHide').textContent = t(n && p.every(x => !x.p || x.p.hidden) ? 'Include' : 'Exclude'); $('pHide').disabled = !p.some(x => x.p);
   $('pExport').disabled = !wantedPages().length || p.some(x => x.s.status === 'queued');
   $('pNote').hidden = !one; $('pNote').textContent = t('Moving and removing take the facing pages along.');
 }
 $('grid').onclick = e => {
   const p = e.target.closest('.pg'); if (!p) return;
   const k = p.dataset.key; focusKey = k;
-  if (e.shiftKey) choose(k, 'range'); else if (e.metaKey || e.ctrlKey || sel.size || e.target.closest('.tick')) choose(k); else open(k);
+  if (e.shiftKey) choose(k, 'range'); else if (e.metaKey || e.ctrlKey || picking || sel.size || e.target.closest('.tick')) choose(k); else open(k);
 };
 $('grid').onkeydown = e => {
   const k = focusKey, i = at(k), here = document.activeElement?.closest?.('.pg'); if (!here || i < 0) return;
@@ -329,7 +334,9 @@ const askRemove = async (ids, name) => {
   if (name) toast(t('Removed: {what}.', { what }), back, name); else did(t('Removed: {what}.', { what }), back);
 };
 const askOrder = async (ids, m) => { const b = bookId, old = S.book.shots.map(s => s.id); await api(`books/${b}/order`, { shots: ids }); did(m, () => api(`books/${b}/order`, { shots: old }).then(() => {})); };
-$('pNone').onclick = clear;
+new ResizeObserver(() => document.documentElement.style.setProperty('--bar', $('picked').offsetHeight + 'px')).observe($('picked')); // messages stay above it
+$('pNone').onclick = clear; $('pAll').onclick = chooseAll;
+$('pick').onclick = () => { if (picking || sel.size) return clear(); picking = true; picked(); };
 $('pExport').onclick = () => exportPanel(true);
 $('pHide').onclick = act(async () => { await askHide(picks().filter(x => x.p)); clear(); });
 $('pDel').onclick = act(async () => { const ids = shotsPicked(); clear(); await askRemove(ids); });
@@ -526,7 +533,6 @@ function scanPane(on, was) {
   $('target').hidden = !b; $('target').classList.toggle('ask', asked); $('freshBook').hidden = !list.length;
   $('targetMsg').textContent = !b ? '' : other ? t('New pages go to “{book}”.', { book: other.title }) : asked ? t('New pages are added to “{book}”, which has {n} already.', { book: b.title, n: count(total) }) : t('New pages go to “{book}”.', { book: b.title });
   $('light').textContent = c.light > 0 ? '+' + c.light : String(c.light).replace('-', '−');
-  $('more').title = c.level ? t('The scanner reports: exposure {exposure}, gain {gain}', c.level) : '';
   $('dim').disabled = !on || c.light <= -5; $('lit').disabled = !on || c.light >= 5;
   $('unplug').textContent = t(on ? 'Disconnect' : 'Close'); $('unplug').disabled = c.status === 'connecting';
 }
@@ -825,8 +831,8 @@ addEventListener('keydown', e => {
     return;
   }
   if (document.querySelector('dialog[open]')) return;
-  if ((e.metaKey || e.ctrlKey) && e.key === 'a' && list.length) { e.preventDefault(); for (const x of list) sel.add(x.key); grid(); picked(); }
-  if (e.key === 'Escape' && sel.size) clear();
+  if ((e.metaKey || e.ctrlKey) && e.key === 'a' && list.length) { e.preventDefault(); chooseAll(); }
+  if (e.key === 'Escape' && (sel.size || picking)) clear();
   if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !e.repeat) $('pDel').click();
   if (e.code === 'Space' && !held) { e.preventDefault(); if (!$('scan').hidden && !e.repeat) $('shoot').disabled ? sound(false) : shoot(); }
   if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !$('last').hidden && !$('lastRe').disabled) $('lastRe').click();

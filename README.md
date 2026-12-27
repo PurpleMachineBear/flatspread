@@ -47,8 +47,8 @@ Also good to know:
   on Linux it only knows after a searchable PDF was exported.
 - Pencil, pale ruled lines and tints stay; what shines through from the other side of the paper goes.
 - Export the whole book or only the pages you select: PDF in full quality or as a small file, or one
-  JPEG per page. Leave pages out, turn, remove or rearrange them, or move them to another book, and
-  undo it if it was a mistake.
+  JPEG per page. Leave out, remove or rearrange pages, or move them to another book, many at a time if
+  you like: press Select, then click them. Pages can be turned, too. Mistakes can be undone.
 - Margins upright, covers and picture pages flat as well, and all pages of a book on one size.
 - Searchable PDF in the original paper size. Chinese, English and Japanese are recognized on your
   computer, at about three pages a second.
@@ -83,8 +83,8 @@ use it.</sub>
 | | |
 |---|---|
 | CZUR ET26 Pro on macOS (Apple silicon) | Works; used for more than 250 captures of two pages |
-| Brightness buttons in the window | Sent as the scanner expects, effect not confirmed |
-| + and − on the scanner itself | Do nothing. We have not seen the scanner send anything when they are pressed |
+| Brightness buttons in the window | Work: confirmed in photos, from darker for glossy paper to brighter |
+| + and − on the scanner itself | Do nothing. We have not seen the scanner send anything when they are pressed. For similar models the maker describes them as zoom keys for a display on HDMI |
 | Light, wooden and colored desks | A white book on a white sheet was scanned for real; the other colors were tested with pictures put together on the computer |
 | Linux | Builds and passes all tests on Ubuntu 22.04 (ARM), including those that work the whole interface. Not yet tried with a scanner; text recognition through ONNX Runtime was only tried on macOS |
 | Other CZUR models | Unknown. Those with USB ID `04fc:6333` may work; please report |

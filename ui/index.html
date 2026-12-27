@@ -56,6 +56,7 @@
     <div class="row" id="tools">
       <button id="optsBtn" aria-haspopup="true" aria-expanded="false"><span id="optsNow"></span><svg><use href="#i-down"/></svg></button>
       <span class="grow"></span>
+      <button id="pick" aria-pressed="false">Select</button>
       <label id="sizeBox" class="row"><span class="dim">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
     </div>
     <div id="warn" role="status" hidden><svg><use href="#i-warn"/></svg><span id="warnMsg"></span><button id="warnGo">Check pages</button></div>
@@ -65,7 +66,7 @@
     </div>
     <button id="pill" hidden></button>
     <div id="picked" role="toolbar" aria-label="Selected pages" hidden>
-      <strong id="pickedN"></strong>
+      <strong id="pickedN"></strong><button id="pAll">Select all</button>
       <button id="pExport" class="primary">Export</button><button id="pHide">Exclude</button><button id="pMove">Move…</button><button id="pDel">Remove</button>
       <button id="pNone" class="icon" aria-label="Clear selection"><svg><use href="#i-close"/></svg></button>
       <span id="pNote" class="small dim" hidden></span>

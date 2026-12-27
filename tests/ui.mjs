@@ -73,7 +73,7 @@ try {
   await test('an empty library explains the first steps', async () => {
     assert.match(await text('#empty h2'), /first book/); assert.equal(await ev('document.querySelectorAll("#empty li").length'), 3); assert.equal(await shown('#scan'), false); await picture('empty');
   });
-  await test('connecting shows the live picture', async () => { await click('#empty button'); await until('frames'); assert.equal(await shown('#preview'), true); await click('#lit'); await until('S.scanner.light === 1 && S.scanner.level?.exposure === 44'); assert.equal(await ev('$("more").title'), 'The scanner reports: exposure 44, gain 2'); await click('#dim'); await until('S.scanner.light === 0'); assert.equal(await shown('#connect'), false); assert.match(await text('#shot'), /Press Space/); await picture('ready'); });
+  await test('connecting shows the live picture', async () => { await click('#empty button'); await until('frames'); assert.equal(await shown('#preview'), true); await click('#lit'); await until('S.scanner.light === 1'); await click('#dim'); await until('S.scanner.light === 0'); assert.equal(await shown('#connect'), false); assert.match(await text('#shot'), /Press Space/); await picture('ready'); });
   await test('the first capture starts a book by itself', async () => { await shoot(); assert.equal(await total(), 2); assert.equal(await text('#total'), '2 pages'); assert.match(await text('#lastName'), /pages 1–2/); });
   await test('the number of the new pages appears large', async () => { await key(' '); await until('$("shot").textContent === "✓ 3–4" && !$("shot").hidden'); await picture('captured'); await until(idle); });
   await test('new pages scroll into view by themselves', async () => { for (let i = 0; i < 7; i++) await shoot(); assert.equal(await total(), 18); await until('scroller.scrollHeight > scroller.clientHeight + 200'); await until('scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2'); await picture('scanning'); });
@@ -94,6 +94,13 @@ try {
   await test('pages are selected singly, as a range and all at once', async () => {
     await click(pg(2) + '.querySelector(".tick")'); await click(pg(5), 8); assert.equal(await text('#pickedN'), '4 selected'); await click(pg(5)); assert.equal(await text('#pickedN'), '3 selected'); await picture('selected');
     await key('a', process.platform === 'darwin' ? 4 : 2); assert.equal(await ev('sel.size === total'), true); await key('Escape'); assert.equal(await shown('#picked'), false);
+  });
+  await test('several pages are selected and removed by plain clicks', async () => {
+    const all = await total(); await ev('scroller.scrollTop = 0'); await click('#pick'); assert.equal(await text('#pickedN'), 'Click the pages you want'); assert.equal(await ev('[$("pDel"), $("pMove"), $("pExport"), $("pHide")].every(b => b.disabled)'), true); await picture('picking');
+    for (const n of [1, 2, 4]) await click(pg(n)); assert.equal(await text('#pickedN'), '3 selected'); assert.equal(await ev('$("viewer").open'), false);
+    await click('#pDel'); await until(`total === ${all - 4}`); assert.equal(await shown('#picked'), false); await undo(); await until(`total === ${all}`);
+    await click('#pick'); await click('#pAll'); assert.equal(await ev('sel.size === list.length'), true); await click(pg(1)); assert.equal(await ev('sel.size === list.length - 1'), true); await click('#pick'); assert.equal(await shown('#picked'), false);
+    await click('#pick'); await key('Escape'); assert.equal(await shown('#picked'), false); await click(pg(1)); await until('$("viewer").open'); await key('Escape'); await until('!$("viewer").open');
   });
   await test('only the selected pages are exported', async () => {
     await click(pg(2) + '.querySelector(".tick")'); await click(pg(4), 8); await click('#pExport'); assert.equal(await ev('$("exportForm").which.value'), 'picked'); await picture('export'); await click('#exGo'); await until('!$("exDone").hidden', 60000);

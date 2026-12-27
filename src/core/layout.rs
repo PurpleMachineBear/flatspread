@@ -90,21 +90,6 @@ pub struct Sheet {
 
 pub const SHEET_COLS: usize = 257;
 
-/// The photo as if it had been exposed properly, if it was not: exposure is one factor for all of
-/// it, and what follows is about how bright and how coloured things are.
-fn lift(m: &Img) -> Option<Img> {
-    const WHITE: f64 = 130.0; // less than in any photo that was exposed well
-    let mut lit: Vec<f64> = m.pix.chunks_exact(3).step_by(7).map(luma).collect();
-    let k = WHITE / percentile_mut(&mut lit, 0.98).max(WHITE / 3.0);
-    if k <= 1.0 {
-        return None;
-    }
-    let to: Vec<u8> = (0..256).map(|v| (v as f64 * k).min(255.0) as u8).collect();
-    let mut o = Img::scratch(m.w, m.h);
-    par::rows_mut(&mut o.pix, m.w * 3, |y, out| out.iter_mut().zip(&m.pix[y * m.w * 3..]).for_each(|(o, &v)| *o = to[v as usize]));
-    Some(o)
-}
-
 /// Whether the rim of the picture is not dark. Then brightness says little about where the paper
 /// is, and the desk must not be taken for the colour of paper.
 fn bright_desk(m: &Img) -> bool {
@@ -396,7 +381,9 @@ pub struct Found {
 
 /// Locates the pages in a small image.
 pub fn detect(m: &Img, mode: PageMode, rel: Option<&Relief>) -> Result<Found, String> {
-    let lifted = lift(m);
+    // Less than white paper has in any photo that was exposed well.
+    let k = darkness(m, 130.0).min(3.0);
+    let lifted = (k > 1.0).then(|| brighter(m, k));
     let m = lifted.as_ref().unwrap_or(m);
     let coloured = skin_mask(m);
     let mut faces = portraits(&coloured, m.w, m.h);

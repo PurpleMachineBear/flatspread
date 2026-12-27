@@ -133,6 +133,26 @@ fn a_dark_photo_shows_the_same_pages() {
     }
 }
 
+/// In a dark photo the laser is as dark as the rest. It still tells the shape of the paper, and is not
+/// taken for print that the photo has lost.
+#[test]
+fn the_laser_is_seen_in_a_dark_photo() {
+    let mut s = Scene { tilt: 0.006, ..Scene::book(3000, 0.055) };
+    s.page[0].pix.fill(235); // an empty page
+    let src = s.shoot(false);
+    let laser = s.laser(&src, 1536, 1.0, 0.0);
+    for k in [1.0, 0.7, 0.5] {
+        let (src, laser) = (brighter(&src, k), brighter(&laser, k));
+        let (rel, blur) = laser::read(&laser, &src, &Rig::default());
+        let (rel, blur) = (rel.unwrap_or_else(|| panic!("no lines at {k}")), blur.unwrap());
+        for p in sheets(&src, PageMode::Double, Some(&rel)) {
+            let (x, y) = s.flatness(&p);
+            assert!(p.laser && x <= 0.0015 && y <= 0.003, "{:?} at {k}: {x} {y}", p.side);
+            assert_eq!(blur.on(&p), 0, "{:?} at {k} passes for blurred", p.side);
+        }
+    }
+}
+
 /// With black print on both sides the gutter is where the paper is lowest.
 #[test]
 fn the_gutter_is_found_between_black_pictures() {

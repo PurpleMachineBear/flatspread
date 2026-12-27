@@ -330,24 +330,10 @@ fn laser_image_joins_its_photo() {
     assert_eq!((b.shots[0].laser, b.shots[0].rev), (true, 0));
     assert!(c.dir.0.join(&id).join("raw").join(format!("{}.laser.jpg", b.shots[0].id)).exists());
     assert_eq!(fs::read(c.dir.0.join(&id).join("laser-calibration.bin")).unwrap(), b"calibration");
-    // What the scanner tells of its exposure is shown and written down, while it is connected.
-    let level = |want: Json| {
-        let end = Instant::now() + Duration::from_secs(5);
-        while c.get("/api/state").json().get("scanner").and_then(|s| s.get("level")) != Some(&want) {
-            assert!(Instant::now() < end, "never {want:?}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    level(Json::Null);
-    f.q.push(Event::Level(vec![33, 4]));
-    f.q.push(Event::Level(vec![1])); // nonsense
-    level(obj([("exposure", 33i64.into()), ("gain", 4i64.into())]));
-    assert!(fs::read_to_string(c.dir.0.join("device.log")).unwrap().trim_end().ends_with("exposure 33 gain 4"));
     // The brightness stays within its range, and is there again with the next connection.
     c.post("scanner/light", b"{\"light\":-2}");
     c.post("scanner/light", b"{\"light\":99}");
     c.post("scanner/disconnect", b"{}");
-    level(Json::Null);
     let end = Instant::now() + Duration::from_secs(5);
     while f.lit.lock().unwrap()[..] != [-2, 5, 5] {
         assert!(Instant::now() < end, "{:?}", f.lit.lock().unwrap());
@@ -891,6 +877,34 @@ fn a_photo_by_hand_is_not_repeated() {
     assert_eq!(play(&mut d, &mut now, &hand, 3) + play(&mut d, &mut now, &b, 20), 0);
     assert_eq!(play(&mut d, &mut now, &hand, 3) + play(&mut d, &mut now, &a, 20), 1);
     d.taken(b"no picture");
+}
+
+/// Brighter light is no page turn; a page turned before or after it is one.
+#[test]
+fn a_change_of_brightness_takes_no_photo() {
+    let dim = |x: usize| {
+        let (mut p, w, h) = jpeg::decode(&sheet(x), 1).unwrap();
+        p.iter_mut().for_each(|v| *v = (*v as f64 * 0.7) as u8);
+        jpeg::encode(&p, w, h, 3, 90).unwrap()
+    };
+    let (a, b, hand) = (sheet(0), sheet(300), sheet(900));
+    let (mut d, mut now) = (TurnDetector::default(), Instant::now());
+    assert_eq!(play(&mut d, &mut now, &hand, 2) + play(&mut d, &mut now, &a, 20), 1);
+    d.relit(now);
+    assert_eq!(play(&mut d, &mut now, &a, 5) + play(&mut d, &mut now, &dim(0), 60), 0);
+    // Still the page that was captured, also after a hand.
+    assert_eq!(play(&mut d, &mut now, &dim(900), 2) + play(&mut d, &mut now, &dim(0), 20), 0);
+    assert_eq!(play(&mut d, &mut now, &dim(900), 2) + play(&mut d, &mut now, &dim(300), 20), 1);
+    // Turned first, and then the light is changed before the page lies still.
+    play(&mut d, &mut now, &dim(900), 2);
+    d.relit(now);
+    assert_eq!(play(&mut d, &mut now, &a, 60), 1);
+    // Two presses, one soon after the other.
+    d.relit(now);
+    play(&mut d, &mut now, &dim(0), 3);
+    d.relit(now);
+    assert_eq!(play(&mut d, &mut now, &a, 60), 0);
+    assert_eq!(play(&mut d, &mut now, &hand, 2) + play(&mut d, &mut now, &b, 20), 1);
 }
 
 /// A retake replaces its capture whoever triggers it, and can be taken back.

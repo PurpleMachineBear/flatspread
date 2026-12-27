@@ -34,6 +34,20 @@ pub fn luma(p: &[u8]) -> f64 {
     0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64
 }
 
+/// By how much a photo has to be made brighter for its lightest parts to be as light as `white`:
+/// exposure is one factor for all of it.
+pub fn darkness(m: &Img, white: f64) -> f64 {
+    let mut lit: Vec<f64> = m.pix.chunks_exact(3).step_by(7).map(luma).collect();
+    white / percentile_mut(&mut lit, 0.98).max(1.0)
+}
+
+pub fn brighter(m: &Img, k: f64) -> Img {
+    let to: Vec<u8> = (0..256).map(|v| (v as f64 * k).min(255.0) as u8).collect();
+    let mut o = Img::scratch(m.w, m.h);
+    par::rows_mut(&mut o.pix, m.w * 3, |y, out| out.iter_mut().zip(&m.pix[y * m.w * 3..]).for_each(|(o, &v)| *o = to[v as usize]));
+    o
+}
+
 pub fn ycc(p: &[u8]) -> (f64, f64, f64) {
     let (r, g, b) = (p[0] as f64, p[1] as f64, p[2] as f64);
     (0.299 * r + 0.587 * g + 0.114 * b, -0.1687 * r - 0.3313 * g + 0.5 * b, 0.5 * r - 0.4187 * g - 0.0813 * b)

@@ -41,7 +41,7 @@ pub struct State {
     seq: u64,
     pub auto: bool,
     pub light: i64,
-    pub level: Option<[u8; 2]>, // exposure and gain as the scanner tells them
+    relit: bool, // the brightness has just been changed
     pub book: String,                  // where captures go
     pub pending: Option<Pending>, // the photo asked for
     pub retake: String,               // the capture that the next photo replaces, whoever triggers it
@@ -137,7 +137,7 @@ impl Scanner {
                 }
             }
             let mut s = lock(&me.state);
-            (s.src, s.link, s.frame, s.level) = (None, Link::Off, None, None);
+            (s.src, s.link, s.frame) = (None, Link::Off, None);
             drop(s);
             me.wake.notify_all();
             me.changes.bump();
@@ -148,15 +148,18 @@ impl Scanner {
         match e {
             Event::Preview(b) => {
                 let b = Arc::new(b);
-                let (auto, by_hand) = {
+                let (auto, by_hand, relit) = {
                     let mut s = lock(&self.state);
                     s.frame = Some(b.clone());
                     s.seq += 1;
-                    (s.auto, s.by_hand.take())
+                    (s.auto, s.by_hand.take(), std::mem::take(&mut s.relit))
                 };
                 self.wake.notify_all();
                 if let Some(view) = by_hand {
                     turn.taken(&view);
+                }
+                if relit {
+                    turn.relit(Instant::now());
                 }
                 if !auto {
                     return;
@@ -214,12 +217,6 @@ impl Scanner {
                 }
             }
             Event::Status(b) => self.lib.log_device(&b),
-            Event::Level(b) => {
-                let Ok(l) = <[u8; 2]>::try_from(b) else { return };
-                self.lib.log_device(format!("exposure {} gain {}", l[0], l[1]).as_bytes());
-                lock(&self.state).level = Some(l);
-                self.changes.bump();
-            }
             Event::Calib(b) => lock(&self.state).calib = Some(b),
             Event::Info(b) => {
                 lock(&self.state).info = String::from_utf8_lossy(&b).into_owned();
@@ -379,7 +376,8 @@ impl Scanner {
     pub fn light(&self, step: i64) {
         let (src, n) = {
             let mut s = lock(&self.state);
-            s.light = step.clamp(-MAX_LIGHT, MAX_LIGHT);
+            let was = std::mem::replace(&mut s.light, step.clamp(-MAX_LIGHT, MAX_LIGHT));
+            s.relit |= s.light != was;
             (s.src.clone(), s.light)
         };
         if let Some(src) = src {

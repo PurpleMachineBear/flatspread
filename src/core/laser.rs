@@ -1,5 +1,5 @@
 use super::blur::{motion, Motion};
-use super::img::{clamp, percentile_mut, polyval, robust_poly, shrink, Img, FINE};
+use super::img::{brighter, clamp, darkness, percentile_mut, polyval, robust_poly, shrink, Img, FINE};
 use super::layout::{skin_mask, Edge, Pt, FOCAL_RATIO};
 use crate::{jpeg, par};
 
@@ -125,7 +125,10 @@ pub fn read(m: &Img, photo: &Img, rig: &Rig) -> (Option<Relief>, Option<Motion>)
     }
     let small = shrink(photo, m.w);
     let plain = small.as_ref().unwrap_or(photo);
-    let motion = motion(m, plain);
+    // In a dark photo the lines are dark as well, and `motion` would take them for print. Following
+    // them needs no more light: that would only bring out the noise on coloured print.
+    let k = darkness(plain, 200.0).min(4.0);
+    let motion = if k > 1.1 { motion(&brighter(m, k), &brighter(plain, k)) } else { motion(m, plain) };
     let mut rel = measure(m, plain, rig);
     if let (Some(r), Some(m)) = (&mut rel, &motion) {
         r.moved.clone_from(&m.moved);

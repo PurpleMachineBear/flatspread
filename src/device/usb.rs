@@ -502,12 +502,11 @@ impl Device {
         self.setup();
         // The keys show 7a 60 while the shutter key is down; what the other keys show is not known,
         // so every change is handed on to be written down.
-        let (mut keys, mut level) = (Watch::default(), Watch::default());
-        let (mut look, mut manual) = (Instant::now(), false);
+        let (mut keys, mut manual) = (Watch::default(), false);
         loop {
             let mut w = lock(&self.s.want);
             while !w.stop && !w.shoot && w.light.is_none() {
-                if keys.silent() && level.silent() {
+                if keys.silent() {
                     w = self.s.wake.wait(w).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
@@ -518,14 +517,8 @@ impl Device {
                 drop(w);
                 // Not while a photo is on its way.
                 if !self.s.expecting() {
-                    if let Some(b) = (!keys.silent()).then(|| keys.changed(self.get(0x03, 8))).flatten() {
+                    if let Some(b) = keys.changed(self.get(0x03, 8)) {
                         self.s.q.push(Event::Status([b"keys ", &b[..]].concat()));
-                    }
-                    if !level.silent() && look.elapsed() >= LOOK {
-                        look = Instant::now();
-                        if let Some(b) = level.changed(self.get(0x1a, 256).and_then(|b| level_of(&b))) {
-                            self.s.q.push(Event::Level(b));
-                        }
                     }
                 }
                 w = lock(&self.s.want);
@@ -638,18 +631,14 @@ fn by_hand(on: bool) -> [u8; 5] {
 }
 
 /// Sets the exposure: 2000 is the usual value, and smaller ones lie toward the bright end. A value
-/// is meant for exposure by hand, so that is switched on first, and off again at 0.
+/// is meant for exposure by hand, so that is switched on first, and off again at 0. White paper has
+/// a brightness of 209 in photos at 2000; at 3750 it has 47 and can hardly be read, and at 250 it is
+/// burnt out. The steps stay well within that.
 fn light_frames(step: i64) -> [Vec<u8>; 2] {
-    let v = (2000 - 350 * step.clamp(-MAX_LIGHT, MAX_LIGHT)) as u16;
+    let v = (2000 - 230 * step.clamp(-MAX_LIGHT, MAX_LIGHT)) as u16;
     let value = vec![0x7a, 0x30, 0xb9, v as u8, (v >> 8) as u8, 0xa7];
     if step == 0 { [value, by_hand(false).into()] } else { [by_hand(true).into(), value] }
 }
-
-/// How the scanner exposes now: exposure and gain, in units of its own.
-fn level_of(b: &[u8]) -> Result<Vec<u8>, String> {
-    b.get(5..7).map(|b| b.to_vec()).ok_or_else(|| "no level".into())
-}
-const LOOK: Duration = Duration::from_secs(1);
 
 struct Usb(Arc<Shared>);
 
@@ -688,11 +677,9 @@ mod tests {
     #[test]
     fn exposure_is_switched_before_it_is_set() {
         let (on, off) = ([0x7a, 0x10, 0x99, 2, 0xa7], [0x7a, 0x10, 0x99, 0, 0xa7]);
-        assert_eq!(light_frames(1), [on.to_vec(), vec![0x7a, 0x30, 0xb9, 0x72, 0x06, 0xa7]]);
+        assert_eq!(light_frames(1), [on.to_vec(), vec![0x7a, 0x30, 0xb9, 0xea, 0x06, 0xa7]]);
         assert_eq!(light_frames(-1)[0], on);
         assert_eq!(light_frames(0), [vec![0x7a, 0x30, 0xb9, 0xd0, 0x07, 0xa7], off.to_vec()]);
-        assert_eq!(level_of(&[0, 0, 0, 0, 0, 33, 4, 9]), Ok(vec![33, 4]));
-        assert!(level_of(&[0; 6]).is_err());
     }
 
     fn shared() -> Arc<Shared> {
@@ -736,7 +723,8 @@ mod tests {
         let level = |n: i64| { let f = light_frames(n); let v = &f[(n != 0) as usize]; i64::from(u16::from_le_bytes([v[3], v[4]])) };
         assert!(level(1) < level(0) && level(0) < level(-1));
         assert_eq!((level(99), level(-99)), (level(MAX_LIGHT), level(-MAX_LIGHT)));
-        assert!(level(MAX_LIGHT) > 0);
+        // Measured: beyond these white paper is burnt out or too dark to be read.
+        assert!(level(MAX_LIGHT) >= 850 && level(-MAX_LIGHT) <= 3150);
     }
 
     /// A pressed button is handed on; a scanner that has gone ends the stream.
