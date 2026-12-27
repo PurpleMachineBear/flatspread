@@ -290,10 +290,12 @@ fn all_settings_work_together() {
             fingers: r.below(2) > 0,
             edges: r.below(2) > 0,
             specks: r.below(2) > 0,
+            each: [0, 1].map(|_| Own { color: [None, Some(ColorMode::Bw), Some(ColorMode::Clean)][r.below(3)], turn: [0, 0, 90, 270][r.below(4)] }),
             ..Options::default()
         };
         let p = process(&photo, Some(&laser), None, &[], &|_| None, &o).unwrap_or_else(|e| panic!("{o:?}: {e}")).0;
         for p in &p {
+            let o = o.of(p.side);
             let (pix, w, h) = jpeg::decode(&p.jpeg, 1).unwrap();
             assert_eq!((w, h), (p.w, p.h), "{o:?}");
             assert_eq!(p.bits.is_some(), o.color == ColorMode::Bw, "{o:?}");
@@ -312,6 +314,37 @@ fn all_settings_work_together() {
             }
         }
         assert!(o.rotate % 180 != 0 || p.len() == 2, "{o:?}: {} pages", p.len());
+    }
+}
+
+/// What is on a page can be found again in the photo, however either was turned.
+#[test]
+fn a_page_knows_its_place_in_the_photo() {
+    let mut s = Scene { desk: [9.0, 9.0, 10.0], ..Scene::book(2400, 0.05) };
+    s.print(1, (0.6, 0.2, 0.8, 0.5), BLACK);
+    let src = s.shoot(false);
+    let photo = jpeg::encode(&src.pix, src.w, src.h, 3, 92).unwrap();
+    for (rotate, turn, own) in [(0, 0, 0), (0, 90, 0), (0, 90, 90), (0, 0, 270), (180, 0, 90), (90, 0, 0), (270, 180, 0)] {
+        let o = Options { rotate, turn, each: [Own { color: None, turn: own }; 2], pages: PageMode::Double, ..Options::default() };
+        let mut dark = 0;
+        for p in process(&photo, None, None, &[], &|_| None, &o).unwrap().0 {
+            let m = picture(&p);
+            for (x, y) in (0..400).map(|k| ((k % 20) as f64 / 19.0, (k / 20) as f64 / 19.0)) {
+                let (fx, fy) = (x * (MAP - 1) as f64, y * (MAP - 1) as f64);
+                let (i, j) = ((fx as usize).min(MAP - 2), (fy as usize).min(MAP - 2));
+                let row = |j: usize| p.map[j * MAP + i].to(p.map[j * MAP + i + 1], fx - i as f64);
+                let at = row(j).to(row(j + 1), fy - j as f64);
+                let (px, py) = ((x * m.w as f64) as isize, (y * m.h as f64) as isize);
+                // Only well inside the block is it black on the page.
+                let around = |d: isize| (-1..2).flat_map(|a| (-1..2).map(move |b| (px + a * d, py + b * d))).all(|(x, y)| x >= 0 && y >= 0 && (x as usize) < m.w && (y as usize) < m.h && m.at(x as usize, y as usize)[1] < 60);
+                if around(m.w.min(m.h) as isize / 25) {
+                    dark += 1;
+                    let v = src.at((at.x * src.w as f64) as usize, (at.y * src.h as f64) as usize)[1];
+                    assert!(v < 90, "rotate {rotate}, turn {turn}, own {own}: {v} at {at:?}");
+                }
+            }
+        }
+        assert!(dark > 5, "rotate {rotate}, turn {turn}, own {own}: the block was found {dark} times");
     }
 }
 

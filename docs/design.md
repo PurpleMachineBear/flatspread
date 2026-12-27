@@ -110,7 +110,8 @@ edge (`pdf::alike`).
 ## Files
 
 A book is a folder in the library: `book.json`, `raw` (photos, never changed), `pages` (results)
-and `removed`. Pages can always be made again from `raw`; when the algorithms change, `ENGINE` in
+and `removed`, whose photos `book.json` lists with the place they came from, so that they can be put
+back after a restart as well. Pages can always be made again from `raw`; when the algorithms change, `ENGINE` in
 `app/library.rs` is raised and the pages are rebuilt: the ones in view first, two photos at a time,
 each on all cores. A photo that brings the app down twice is left out the third time.
 

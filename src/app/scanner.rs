@@ -53,6 +53,7 @@ pub struct State {
     pub retry: Option<String>, // a blurred automatic capture to take again
     pub retries: u32,
     quitting: bool,
+    turn: TurnDetector, // what was captured last, for the next connection
 }
 
 /// Where the next photo belongs, whatever book is open by the time it arrives.
@@ -113,8 +114,12 @@ impl Scanner {
         let me = self.clone();
         std::thread::spawn(move || {
             let r = catch_unwind(AssertUnwindSafe(|| (me.open)())).unwrap_or_else(|_| Err("connecting failed".into()));
-            match r {
-                Err(e) => lock(&me.state).error = e,
+            let seen = match r {
+                Err(e) => {
+                    let mut s = lock(&me.state);
+                    s.error = e;
+                    std::mem::take(&mut s.turn)
+                }
                 Ok(src) => {
                     let (light, quit) = {
                         let mut s = lock(&me.state);
@@ -127,17 +132,19 @@ impl Scanner {
                         let _ = src.light(light);
                     }
                     me.changes.bump();
-                    let mut turn = TurnDetector::default();
+                    let mut turn = std::mem::take(&mut lock(&me.state).turn).anew();
                     while let Some(e) = src.events().next() {
                         // One bad event must not end the connection.
                         if catch_unwind(AssertUnwindSafe(|| me.handle(e, &*src, &mut turn))).is_err() {
                             me.fail("internal error while receiving from the scanner".into());
                         }
                     }
+                    turn
                 }
-            }
+            };
             let mut s = lock(&me.state);
             (s.src, s.link, s.frame) = (None, Link::Off, None);
+            s.turn = seen;
             drop(s);
             me.wake.notify_all();
             me.changes.bump();
@@ -188,7 +195,8 @@ impl Scanner {
                     let mut s = lock(&self.state);
                     // A photo that never came must not have this one put in its place.
                     let p = s.pending.take().filter(|p| p.asked.elapsed() < PHOTO_WAIT);
-                    let retake = std::mem::take(&mut s.retake);
+                    // One asked for before the retake was is not meant by it.
+                    let retake = if p.as_ref().is_none_or(|p| p.replace == s.retake) { std::mem::take(&mut s.retake) } else { String::new() };
                     let (book, replace) = p.map_or_else(|| (s.book.clone(), retake), |p| (p.book, p.replace));
                     let before = if book == s.book { s.before.clone() } else { String::new() };
                     // With a calibration, this scanner sends a laser image after every photo.

@@ -7,7 +7,7 @@
 <body>
 <svg hidden>
   <symbol id="i-book" viewBox="0 0 20 20"><path d="M10 5C8 3.6 5.5 3.5 2.5 4v11.5c3-.5 5.5-.4 7.5 1 2-1.4 4.5-1.5 7.5-1V4c-3-.5-5.5-.4-7.5 1zm0 0v11.5"/></symbol>
-  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.5 1.5M13.8 13.8l1.5 1.5M15.3 4.7l-1.5 1.5M6.2 13.8l-1.5 1.5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M8.5 4.5L8.6 2.1L11.4 2.1L11.5 4.5L12.8 5.0L14.6 3.5L16.5 5.4L15.0 7.2L15.5 8.5L17.9 8.6L17.9 11.4L15.5 11.5L15.0 12.8L16.5 14.6L14.6 16.5L12.8 15.0L11.5 15.5L11.4 17.9L8.6 17.9L8.5 15.5L7.2 15.0L5.4 16.5L3.5 14.6L5.0 12.8L4.5 11.5L2.1 11.4L2.1 8.6L4.5 8.5L5.0 7.2L3.5 5.4L5.4 3.5L7.2 5.0z"/></symbol>
   <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.5 16.5h15zM10 8.5v3.7M10 14.3v.2"/></symbol>
   <symbol id="i-check" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
   <symbol id="i-left" viewBox="0 0 20 20"><path d="m12 4-6 6 6 6"/></symbol>
@@ -33,7 +33,6 @@
 <div id="dead" class="note" role="alert" hidden>Flatspread does not answer. What was scanned is safe. Please start it again.</div>
 <main>
   <section id="scan" aria-label="Scan" hidden>
-    <div id="armed" role="alert" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="disarm">Cancel</button></div>
     <div id="view">
       <img id="preview" alt="Live picture from the scanner" hidden>
       <div id="viewMsg"><p id="viewText"></p><p id="viewMore" class="small"></p><button id="viewGo" class="primary" hidden></button></div>
@@ -41,10 +40,11 @@
     </div>
     <div class="row" id="controls">
       <button id="shoot" class="primary" disabled><span id="shootName">Capture</span><kbd>Space</kbd></button>
-      <label class="switch"><input type="checkbox" role="switch" id="auto"><i></i><span>Capture after each page turn</span></label>
+      <label class="switch"><input type="checkbox" role="switch" id="auto"><i></i><span>Capture on page turn</span></label>
       <span class="grow"></span>
       <strong id="total" aria-live="polite"></strong>
     </div>
+    <div id="armed" role="alert" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="disarm">Cancel</button></div>
     <div class="row" id="target"><span id="targetMsg"></span><button id="freshBook">Start a new book</button></div>
     <div class="row" id="more">
       <span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><output id="light">0</output><button id="lit" class="icon" aria-label="Brighter">+</button>
@@ -54,7 +54,7 @@
   <section id="pages" aria-label="Pages">
     <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span id="lastNote" class="flag" role="status"></span><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><button id="lastPages" aria-label="Look at the last capture"></button></div>
     <div class="row" id="tools">
-      <button id="optsBtn" aria-haspopup="true" aria-expanded="false"><span id="optsNow"></span><svg><use href="#i-down"/></svg></button>
+      <button id="optsBtn" aria-haspopup="true" aria-expanded="false"><span id="optsNow"><span>Book settings</span><span id="optsSum" class="dim"></span></span><svg><use href="#i-down"/></svg></button>
       <span class="grow"></span>
       <button id="pick" aria-pressed="false">Select</button>
       <label id="sizeBox" class="row"><span class="dim">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
@@ -88,6 +88,7 @@
   <h3>Book</h3>
   <label class="check"><input type="checkbox" data-opt="swapLR"><span>Read right to left (right page first)</span></label>
   <div class="row"><span class="grow">Camera direction</span><button id="rot">Turn 90°</button></div>
+  <div class="row" id="goneRow"><span class="grow" id="goneN"></span><button id="goneBtn">Put back…</button></div>
 </div>
 <div id="prefs" class="pop" role="dialog" aria-label="Settings" hidden>
   <label class="row"><span class="grow">Language</span><select id="lang"></select></label>
@@ -99,9 +100,14 @@
   <form id="newBook"><input id="newTitle" placeholder="Title of the new book" aria-label="Title of the new book" autocomplete="off"><button class="primary">Create</button></form>
   <ul id="bookList"></ul>
 </dialog>
+<dialog id="gone" aria-labelledby="goneName">
+  <div class="row"><h2 id="goneName" class="grow">Removed pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <div id="goneList"></div>
+</dialog>
 <dialog id="mover" aria-labelledby="moverName">
   <div class="row"><h2 id="moverName" class="grow">Move pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
-  <form id="moveHere" class="row"><label class="row grow"><span>Within this book, after page</span><input id="moveAfter" type="number" min="0" inputmode="numeric"></label><button class="primary">Move</button></form>
+  <form id="moveHere" class="row" novalidate><label class="row grow"><span>Within this book, after page</span><input id="moveAfter" type="number" min="0" inputmode="numeric"></label><button id="moveGo" class="primary">Move</button></form>
+  <button id="moveFirst">Move to the front of the book</button>
   <h3>To another book</h3>
   <form id="moveNew"><input id="moveTitle" placeholder="Title of the new book" aria-label="Title of the new book" autocomplete="off"><button>Move to a new book</button></form>
   <ul id="moveList"></ul>
@@ -121,11 +127,11 @@
     </fieldset>
     <div id="exNote" class="note row" hidden><span id="exWarn" class="grow"></span><button type="button" id="exCheck">Check pages</button></div>
     <p id="exWrong" class="note" role="alert" hidden></p>
-    <div class="row end"><button class="primary" id="exGo">Export</button></div>
+    <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo">Export</button></div>
   </form>
   <div id="exBusy" hidden><p id="exWhat"></p><progress id="exBar"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
   <div id="exDone" hidden>
-    <p id="exFile"></p><p id="exFacts" class="dim"></p><p id="exBad" class="note" hidden></p>
+    <p id="exFile"></p><p id="exFacts" class="dim"></p><p id="exPlace" class="dim small"></p><p id="exBad" class="note" hidden></p>
     <div class="row end"><button id="exShow"></button><button id="exOpen" class="primary">Open</button></div>
   </div>
 </dialog>
@@ -143,13 +149,11 @@
   <div id="vWrap" tabindex="0" role="group" aria-label="Pages"><div id="vMove"></div></div>
   <div id="vCaps"></div>
   <div class="bar" id="vBoth">
-    <span class="dim" id="vScope"></span>
+    <div class="seg" id="vScope" role="group" aria-label="Change the look of"><button data-v="">Both pages</button><button></button><button></button></div>
     <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Natural</button></div>
     <button id="vRot">Turn 90°</button>
     <button id="vOwn" hidden>Use book settings</button>
-    <span class="grow"></span>
-    <button id="vUp">Move earlier</button><button id="vDown">Move later</button>
-    <button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button>
+    <div class="end"><button id="vUp">Move earlier</button><button id="vDown">Move later</button><button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button></div>
   </div>
 </dialog>
 

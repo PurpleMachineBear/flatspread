@@ -194,6 +194,13 @@ impl App {
                 self.lib.stop_export();
                 Ok(ok())
             }
+            ("POST", ["exported", "folder"]) => {
+                let dir = self.lib.root.join("exports");
+                fs::create_dir_all(&dir)?;
+                let new = |d: &Path| fs::read_dir(d).ok()?.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+                (self.desk.show)(&new(&dir).unwrap_or(dir)); // the newest file in it
+                Ok(ok())
+            }
             ("POST", ["exported", what]) => {
                 let path = lock(&self.exported).clone().filter(|p| p.exists()).ok_or_else(Fail::not_found)?;
                 match *what {
@@ -289,13 +296,18 @@ impl App {
                 Some((b, n)) => Response { code: 200, headers: vec![("Content-Type", "image/jpeg".into()), ("X-Seq", n.to_string()), ("Cache-Control", "no-store".into())], body: Body::Shared(b) },
                 None => Response { code: 204, headers: Vec::new(), body: Body::Bytes(Vec::new()) },
             },
+            ["page", b, s, rev, n, "map"] if is_id(b) && is_id(s) => {
+                let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };
+                fs::read(self.lib.page_path(b, s, rev, n, ".map")).map(|m| Response::new(200, "application/json", m)).unwrap_or_else(|_| missing())
+            }
             ["page", b, s, rev, n, size] if is_id(b) && is_id(s) => {
                 let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };
                 let file = self.lib.page_path(b, s, rev, n, if size == "full" { ".jpg" } else { ".thumb.jpg" });
                 // A page file never changes: a new revision gets a new name.
-                if size == "tile" { half(&file) } else { image(&file) }.map(|r| r.with("Cache-Control", "private, max-age=31536000, immutable")).unwrap_or_else(missing)
+                if size == "tile" { smaller(&file, 2) } else { image(&file) }.map(|r| r.with("Cache-Control", "private, max-age=31536000, immutable")).unwrap_or_else(missing)
             }
             ["raw", b, s] if is_id(b) && is_id(s) => image(&self.lib.raw_path(b, s)).unwrap_or_else(missing),
+            ["removed", b, s] if is_id(b) && is_id(s) => smaller(&self.lib.dir(b).join("removed").join(format!("{s}.jpg")), 8).unwrap_or_else(missing),
             [""] => {
                 let head = format!("<html lang=\"{}\"{}>", lang::now(), self.settings.attributes());
                 Response::new(200, "text/html; charset=utf-8", PAGE.replacen("<html lang=\"en\">", &head, 1)).with("Cache-Control", "no-cache")
@@ -322,10 +334,10 @@ fn image(p: &Path) -> Option<Response> {
     Some(Response { code: 200, headers: vec![("Content-Type", "image/jpeg".into())], body: Body::File(f) })
 }
 
-/// A smaller picture still, for the many on screen at once: unpacked, each of them takes a quarter
-/// of the memory.
-fn half(p: &Path) -> Option<Response> {
-    let (pix, w, h) = jpeg::decode(&fs::read(p).ok()?, 2).ok()?;
+/// A picture at 1/k of its size, for the many on screen at once: unpacked, one of half the size
+/// takes a quarter of the memory.
+fn smaller(p: &Path, k: usize) -> Option<Response> {
+    let (pix, w, h) = jpeg::decode(&fs::read(p).ok()?, k).ok()?;
     Some(Response { code: 200, headers: vec![("Content-Type", "image/jpeg".into())], body: Body::Bytes(jpeg::encode(&pix, w, h, 3, 85).ok()?) })
 }
 

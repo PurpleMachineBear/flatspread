@@ -33,11 +33,19 @@ pub struct Options {
     pub turn: i64,    // the same, applied to the finished pages
     pub quality: i64,
     pub trim: f64, // fraction removed from each side
+    pub each: [Own; 2], // what the left and the right page of a pair have for themselves
+}
+
+/// The look of one page, where it differs from that of the pair.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Own {
+    pub color: Option<ColorMode>,
+    pub turn: i64, // on top of that of the pair
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { pages: PageMode::Auto, color: ColorMode::Clean, flatten: true, fingers: true, edges: true, specks: true, swap_lr: false, rotate: 0, turn: 0, quality: 86, trim: 0.008 }
+        Options { pages: PageMode::Auto, color: ColorMode::Clean, flatten: true, fingers: true, edges: true, specks: true, swap_lr: false, rotate: 0, turn: 0, quality: 86, trim: 0.008, each: Default::default() }
     }
 }
 
@@ -48,10 +56,24 @@ impl Options {
             self.quality = 86;
         }
         self.trim = if self.trim.is_nan() { 0.0 } else { clamp(self.trim, 0.0, 0.1) };
-        self.rotate = (self.rotate / 90 % 4 * 90).rem_euclid(360);
-        self.turn = (self.turn / 90 % 4 * 90).rem_euclid(360);
+        let quarters = |v: &mut i64| *v = (*v / 90 % 4 * 90).rem_euclid(360);
+        [&mut self.rotate, &mut self.turn].into_iter().for_each(quarters);
+        self.each.iter_mut().for_each(|e| quarters(&mut e.turn));
+    }
+
+    /// The settings that hold for one page.
+    pub fn of(&self, side: Side) -> Options {
+        let mut o = self.clone();
+        if side != Side::Single {
+            let own = self.each[(side == Side::Right) as usize];
+            (o.color, o.turn) = (own.color.unwrap_or(o.color), (o.turn + own.turn) % 360);
+        }
+        o
     }
 }
+
+/// Enough places for the way a page is bent.
+pub const MAP: usize = 5;
 
 /// A finished page.
 #[derive(Clone)]
@@ -68,6 +90,7 @@ pub struct Page {
     pub glare: bool, // a lamp is mirrored in glossy paper
     pub dpi: Option<f64>, // where the size of the paper was measured
     pub shape: Option<Shape>, // from the text of this page, for others
+    pub map: Vec<Pt>, // where a grid of MAP by MAP places on it is in the photo, as shares of its sides
 }
 
 #[derive(Default, Clone, Copy)]
@@ -91,6 +114,7 @@ pub fn process(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[S
     let head = o.rotate == 180;
     if head {
         (o.rotate, o.turn) = (0, (o.turn + 180) % 360);
+        o.each.swap(0, 1);
     }
     let mut tm = Timing::default();
     let t0 = Instant::now();
@@ -109,7 +133,7 @@ pub fn process(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[S
         }
     }
     let t = Instant::now();
-    let mut pages = par::map(made.len(), |i| made[i].save(&o)).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut pages = par::map(made.len(), |i| made[i].save(&o.of(made[i].page.side))).into_iter().collect::<Result<Vec<_>, _>>()?;
     if head {
         pages.reverse();
         pages.iter_mut().for_each(|p| p.side = p.side.other());
@@ -149,7 +173,7 @@ fn open(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[Shape], 
 /// The pages of a picture in memory.
 #[cfg(test)]
 pub fn process_img(src: &Img, o: &Options) -> Result<Vec<Page>, String> {
-    make(src, None, None, &[], &[], o, &mut Timing::default())?.into_iter().map(|m| m.save(o)).collect()
+    make(src, None, None, &[], &[], o, &mut Timing::default())?.into_iter().map(|m| m.save(&o.of(m.page.side))).collect()
 }
 
 fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], near: &[Shape], o: &Options, tm: &mut Timing) -> Result<Vec<Made>, String> {
@@ -197,7 +221,7 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
         let (sheet, shape) = &sheets[i];
         let smeared = blur.map_or(0, |b| b.on(sheet));
         let l = laid[i].lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
-        let mut m = finish(l, (src.w, src.h), white, glare, (&hands, wide), o);
+        let mut m = finish(l, (src.w, src.h), white, glare, (&hands, wide), &o.of(sheet.side));
         (m.page.blurred, m.page.shape) = (smeared >= 6, shape.clone());
         m.look();
         m
@@ -239,6 +263,13 @@ impl Made {
             &turned
         };
         (p.w, p.h) = (m.w, m.h);
+        let end = MAP - 1;
+        p.map = (0..MAP * MAP).map(|k| (k % MAP, k / MAP)).map(|(x, y)| match o.turn {
+            90 => (y, end - x),
+            180 => (end - x, end - y),
+            270 => (end - y, x),
+            _ => (x, y),
+        }).map(|(x, y)| self.page.map[y * MAP + x]).collect();
         p.jpeg = match o.color {
             ColorMode::Gray => jpeg::encode(&to_gray(m), m.w, m.h, 1, o.quality as i32)?,
             ColorMode::Bw => {
@@ -288,7 +319,12 @@ fn lay(mut s: Sheet, src: &Img, o: &Options) -> Result<Laid, String> {
 /// `hands` marks what covers it, with the width of that mask. `wide` is that of the photo.
 fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], glare: &[Pt], hands: (&[bool], usize), o: &Options) -> Made {
     let Laid { s, desk, mut m, low, mut lit } = l;
-    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred: false, glare: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None };
+    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred: false, glare: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None, map: Vec::new() };
+    p.map = (0..MAP * MAP).map(|k| s.at((k % MAP) as f64 / (MAP - 1) as f64, (k / MAP) as f64 / (MAP - 1) as f64)).map(|Pt { x, y }| (x, y * photo.0 as f64 / photo.1 as f64)).map(|(x, y)| match o.rotate {
+        90 => Pt { x: y, y: 1.0 - x },
+        270 => Pt { x: 1.0 - y, y: x },
+        _ => Pt { x, y },
+    }).collect();
     // What is not of the page: a hand, and the desk beyond its border.
     let outside = Some(beyond(&s, photo.1 as f64 / photo.0 as f64, low.w, low.h)).filter(|o| o.iter().filter(|&&o| o).count() * 2000 > o.len());
     let mut mask = outside.clone();

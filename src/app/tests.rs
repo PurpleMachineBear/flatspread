@@ -982,7 +982,7 @@ fn a_photo_without_a_book_starts_one() {
 fn own_settings_follow_the_book() {
     use crate::core::{layout::PageMode, pipeline::ColorMode, Options};
     // Every one of them.
-    let (old, new) = (Options::default(), Options { pages: PageMode::Single, color: ColorMode::Gray, flatten: false, fingers: false, edges: false, specks: false, swap_lr: true, rotate: 90, turn: 180, quality: 70, trim: 0.02 });
+    let (old, new) = (Options::default(), Options { pages: PageMode::Single, color: ColorMode::Gray, flatten: false, fingers: false, edges: false, specks: false, swap_lr: true, rotate: 90, turn: 180, quality: 70, trim: 0.02, each: [Default::default(), crate::core::pipeline::Own { color: Some(ColorMode::Bw), turn: 90 }] });
     let mut own = old.clone();
     super::book::follow(&mut own, &old, &new);
     assert!(own == new);
@@ -1003,6 +1003,86 @@ fn own_settings_follow_the_book() {
     assert!(b.shots[0].over.as_ref().is_some_and(|o| o.turn == 90) && b.shots[0].pages[0].w > b.shots[0].pages[0].h);
     let b = set("", "gray", 90, true); // the book now looks like that page
     assert!(b.shots.iter().all(|s| s.over.is_none()));
+}
+
+/// One page of a pair can have a look of its own, which a retake and the settings of the book keep.
+#[test]
+fn one_page_can_differ_from_the_other() {
+    use crate::core::pipeline::ColorMode;
+    let c = start(none());
+    let id = c.book("x");
+    let shot = c.import(&id, &sheet(0));
+    c.wait(&id, done(1));
+    let set = |shot: &str, color: &str, own: &str| {
+        let o = format!("{{\"shot\":\"{shot}\",\"options\":{{\"pages\":\"double\",\"color\":\"{color}\",\"quality\":86,\"trim\":0.008{own}}}}}");
+        assert_eq!(c.post(&format!("books/{id}/options"), o.as_bytes()).code, 200);
+        c.wait(&id, done(1))
+    };
+    set("", "color", "");
+    let own = ",\"each\":[{},{\"color\":\"bw\",\"turn\":90}]";
+    let b = set(&shot, "gray", own);
+    let s = &b.shots[0];
+    assert_eq!((s.pages.len(), s.mode_of(0), s.mode_of(1)), (2, ColorMode::Gray, ColorMode::Bw));
+    assert!(s.pages[0].h > s.pages[0].w && s.pages[1].w > s.pages[1].h, "the wrong page was turned");
+    let has = |i: usize, e: &str| c.app.lib.page_path(&id, &shot, s.made, i, e).exists();
+    assert!(!has(0, ".bits") && has(1, ".bits"));
+    assert!(Book::read(b.write().write(true).as_bytes()).unwrap().shots[0].over == s.over, "forgotten");
+    let map = c.get(&format!("/page/{id}/{shot}/{}/1/map", s.made));
+    assert!(map.code == 200 && matches!(map.json(), Json::Arr(v) if v.len() == 50));
+    let e = c.post(&format!("books/{id}/export"), b"{}");
+    assert!(e.code == 200 && fs::read(e.str("path")).unwrap().windows(14).any(|w| w == b"CCITTFaxDecode"), "one page is black and white");
+}
+
+/// What was taken out is listed with the book, also after a restart, and goes back between its
+/// neighbours whatever came in since.
+#[test]
+fn removed_pages_wait_to_be_put_back() {
+    let d = Dir::new();
+    let l = Library::open(&d.0, Arc::default(), None).unwrap();
+    let id = l.create("x").ok().unwrap().id;
+    let add = |x: usize| l.add(&id, &sheet(x), Place::End, true, Duration::ZERO).ok().unwrap().id;
+    let s: Vec<String> = (0..5).map(|i| add(i * 40)).collect();
+    l.remove(&id, &s[1..3]).ok().unwrap();
+    let new = add(240);
+    l.close();
+    drop(l);
+    let l = Library::open(&d.0, Arc::default(), None).unwrap();
+    let now = || l.snapshot(&id).ok().unwrap();
+    assert_eq!(now().removed.iter().map(|r| &r.shot.id).collect::<Vec<_>>(), [&s[1], &s[2]]);
+    l.restore(&id, &s[2..3]).ok().unwrap();
+    l.restore(&id, &s[1..2]).ok().unwrap();
+    assert_eq!(now().shots.iter().map(|x| &x.id).collect::<Vec<_>>(), [&s[0], &s[1], &s[2], &s[3], &s[4], &new]);
+    assert!(now().removed.is_empty());
+    l.close();
+}
+
+/// Somebody who asks for a retake while a photo is still on its way gets both.
+#[test]
+fn a_photo_on_its_way_does_not_end_a_retake() {
+    let (f, c) = faked();
+    let id = c.book("x");
+    let old = c.import(&id, &sheet(0));
+    c.wait(&id, done(1));
+    let target = |replace: &str| assert_eq!(c.post("scanner/target", format!("{{\"book\":\"{id}\",\"auto\":false,\"replace\":\"{replace}\"}}").as_bytes()).code, 200);
+    sys::lock(&c.app.scan.state).pending = Some(super::scanner::Pending { book: id.clone(), replace: String::new(), asked: Instant::now() });
+    target(&old);
+    f.q.push(Event::Photo(sheet(40)));
+    let b = c.wait(&id, done(2));
+    assert_eq!((b.shots[0].id.as_str(), sys::lock(&c.app.scan.state).retake.as_str()), (old.as_str(), old.as_str()));
+    f.q.push(Event::Photo(sheet(80)));
+    let b = c.wait(&id, |b| done(2)(b) && b.shots[0].id != old);
+    assert!(b.shots[0].under == [old] && sys::lock(&c.app.scan.state).retake.is_empty());
+}
+
+/// After a break in the connection the page that was captured last is known again.
+#[test]
+fn a_new_connection_does_not_repeat_a_page() {
+    let (a, b, mut now) = (sheet(0), sheet(300), Instant::now());
+    let mut d = TurnDetector::default();
+    assert_eq!(play(&mut d, &mut now, &a, 20), 1);
+    let mut d = d.anew();
+    assert_eq!(play(&mut d, &mut now, &a, 20), 0, "the same page twice");
+    assert_eq!(play(&mut d.anew(), &mut now, &b, 20), 1, "a page turned meanwhile");
 }
 
 /// What the user decided about a page stays, and nobody is warned twice.

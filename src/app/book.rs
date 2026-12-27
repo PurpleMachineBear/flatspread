@@ -1,7 +1,7 @@
 //! What a book.json holds. Fields this version does not know are kept as they are.
 
 use super::library::is_id;
-use crate::core::{layout::PageMode, pipeline::ColorMode, Options};
+use crate::core::{layout::PageMode, pipeline::{ColorMode, Own}, Options};
 use crate::json::{Fields, Json};
 
 type Extra = Vec<(String, Json)>;
@@ -21,6 +21,7 @@ pub struct PageInfo {
     pub laser: bool,  // flattened with measured heights
     pub hidden: bool, // left out of exports
     pub fine: bool,   // somebody looked at the warning and found nothing wrong
+    pub mode: String, // its colour mode, if not that of the capture
     pub extra: Extra,
 }
 
@@ -51,6 +52,15 @@ pub struct Shot {
     pub extra: Extra,
 }
 
+/// A capture that was taken out of the book, and where it was.
+#[derive(Clone, Debug)]
+pub struct Removed {
+    pub at: usize,
+    pub after: String, // its neighbours then
+    pub before: String,
+    pub shot: Shot,
+}
+
 #[derive(Clone, Debug)]
 pub struct Book {
     pub id: String,
@@ -59,6 +69,7 @@ pub struct Book {
     pub options: Options,
     pub more: Extra, // as for a capture
     pub shots: Vec<Shot>,
+    pub removed: Vec<Removed>, // the latest last
     pub extra: Extra,
 }
 
@@ -71,6 +82,10 @@ pub fn color_name(c: ColorMode) -> &'static str {
     }
 }
 
+fn color_of(name: &str) -> Option<ColorMode> {
+    [ColorMode::Clean, ColorMode::Gray, ColorMode::Bw, ColorMode::Photo].into_iter().find(|&c| color_name(c) == name)
+}
+
 /// Reads settings; a missing field counts as off or zero. What is not known comes along.
 pub fn read_options(j: Json) -> Option<(Options, Extra)> {
     let mut f = Fields::new(j);
@@ -80,12 +95,7 @@ pub fn read_options(j: Json) -> Option<(Options, Extra)> {
             "double" => PageMode::Double,
             _ => PageMode::Auto,
         },
-        color: match f.str("color").as_str() {
-            "gray" => ColorMode::Gray,
-            "bw" => ColorMode::Bw,
-            "photo" => ColorMode::Photo,
-            _ => ColorMode::Clean,
-        },
+        color: color_of(&f.str("color")).unwrap_or(ColorMode::Clean),
         flatten: f.bool("flatten"),
         fingers: f.bool("fingers"),
         edges: f.bool("edges"),
@@ -95,6 +105,13 @@ pub fn read_options(j: Json) -> Option<(Options, Extra)> {
         turn: f.int("turn"),
         quality: f.int("quality"),
         trim: f.f64("trim"),
+        each: {
+            let mut e = f.arr("each").into_iter().map(|j| {
+                let mut f = Fields::new(j);
+                Own { color: color_of(&f.str("color")), turn: f.int("turn") }
+            });
+            std::array::from_fn(|_| e.next().unwrap_or_default())
+        },
     };
     f.done().map(|more| (o, more))
 }
@@ -105,7 +122,7 @@ fn write_options(o: &Options, more: &Extra) -> Json {
         PageMode::Single => "single",
         PageMode::Double => "double",
     };
-    let known = vec![
+    let mut known = vec![
         ("pages", pages.into()),
         ("color", color_name(o.color).into()),
         ("flatten", o.flatten.into()),
@@ -118,6 +135,10 @@ fn write_options(o: &Options, more: &Extra) -> Json {
         ("quality", o.quality.into()),
         ("trim", o.trim.into()),
     ];
+    if o.each != <[Own; 2]>::default() {
+        let own = |e: &Own| object(e.color.map(|c| ("color", color_name(c).into())).into_iter().chain((e.turn != 0).then(|| ("turn", e.turn.into()))).collect(), &Vec::new());
+        known.push(("each", Json::Arr(o.each.iter().map(own).collect())));
+    }
     object(known, more)
 }
 
@@ -129,17 +150,17 @@ fn object(known: Vec<(&str, Json)>, extra: &Extra) -> Json {
 /// capture has its own.
 pub fn follow(own: &mut Options, old: &Options, new: &Options) {
     macro_rules! each { ($($k:ident)*) => { $(if own.$k == old.$k { own.$k = new.$k; })* } }
-    each!(pages color flatten fingers edges specks swap_lr rotate turn quality trim);
+    each!(pages color flatten fingers edges specks swap_lr rotate turn quality trim each);
 }
 
 impl PageInfo {
     fn read(j: Json) -> Option<PageInfo> {
         let mut f = Fields::new(j);
-        let p = PageInfo { side: f.str("side"), w: f.int("w"), h: f.int("h"), finger: f.bool("finger"), covered: f.bool("covered"), blurred: f.bool("blurred"), glare: f.bool("glare"), laser: f.bool("laser"), hidden: f.bool("hidden"), fine: f.bool("fine"), extra: Vec::new() };
+        let p = PageInfo { side: f.str("side"), w: f.int("w"), h: f.int("h"), finger: f.bool("finger"), covered: f.bool("covered"), blurred: f.bool("blurred"), glare: f.bool("glare"), laser: f.bool("laser"), hidden: f.bool("hidden"), fine: f.bool("fine"), mode: f.str("mode"), extra: Vec::new() };
         f.done().map(|extra| PageInfo { extra, ..p })
     }
     fn write(&self) -> Json {
-        let known = vec![
+        let mut known = vec![
             ("side", self.side.as_str().into()),
             ("w", self.w.into()),
             ("h", self.h.into()),
@@ -151,6 +172,9 @@ impl PageInfo {
             ("hidden", self.hidden.into()),
             ("fine", self.fine.into()),
         ];
+        if !self.mode.is_empty() {
+            known.push(("mode", self.mode.as_str().into()));
+        }
         object(known, &self.extra)
     }
 }
@@ -223,6 +247,11 @@ impl Shot {
         }
         object(known, &self.extra)
     }
+    /// The colour mode page i was made with.
+    pub fn mode_of(&self, i: usize) -> ColorMode {
+        let own = self.pages.get(i).map_or("", |p| p.mode.as_str());
+        color_of(if own.is_empty() { &self.mode } else { own }).unwrap_or(ColorMode::Clean)
+    }
     /// Asks for the pages to be made again.
     pub fn redo(&mut self) {
         self.rev += 1;
@@ -236,6 +265,16 @@ impl Shot {
     }
 }
 
+impl Removed {
+    fn read(j: Json) -> Option<Removed> {
+        let mut f = Fields::new(j);
+        Some(Removed { at: f.int("at").try_into().ok()?, after: f.str("after"), before: f.str("before"), shot: Shot::read(f.take("shot")?)? })
+    }
+    fn write(&self) -> Json {
+        object(vec![("at", self.at.into()), ("after", self.after.as_str().into()), ("before", self.before.as_str().into()), ("shot", self.shot.write())], &Vec::new())
+    }
+}
+
 impl Book {
     pub fn read(b: &[u8]) -> Option<Book> {
         let mut f = Fields::new(Json::parse(b)?);
@@ -243,13 +282,13 @@ impl Book {
             return None;
         }
         let (options, more) = read_options(f.take("options").unwrap_or(Json::Null))?;
-        let k = Book { id: f.str("id"), title: f.str("title"), created: f.str("created"), options, more, shots: f.arr("shots").into_iter().map(Shot::read).collect::<Option<_>>()?, extra: Vec::new() };
+        let k = Book { id: f.str("id"), title: f.str("title"), created: f.str("created"), options, more, shots: f.arr("shots").into_iter().map(Shot::read).collect::<Option<_>>()?, removed: f.arr("removed").into_iter().filter_map(Removed::read).collect(), extra: Vec::new() };
         crate::sys::parse_time(&k.created)?;
         f.done().map(|extra| Book { extra, ..k })
     }
     /// Whatever can still be read of a damaged file.
     pub fn salvage(b: &[u8], id: &str, created: String, title: String) -> Book {
-        let mut k = Book { id: id.into(), title, created, options: Options::default(), more: Vec::new(), shots: Vec::new(), extra: Vec::new() };
+        let mut k = Book { id: id.into(), title, created, options: Options::default(), more: Vec::new(), shots: Vec::new(), removed: Vec::new(), extra: Vec::new() };
         let Some(j) = Json::parse(b) else { return k };
         if let Some(t) = j.get("title").and_then(Json::as_str).filter(|t| !t.is_empty()) {
             k.title = t.into();
@@ -267,7 +306,7 @@ impl Book {
         k
     }
     pub fn write(&self) -> Json {
-        let known = vec![
+        let mut known = vec![
             ("format", FORMAT.into()),
             ("id", self.id.as_str().into()),
             ("title", self.title.as_str().into()),
@@ -275,6 +314,9 @@ impl Book {
             ("options", write_options(&self.options, &self.more)),
             ("shots", Json::Arr(self.shots.iter().map(Shot::write).collect())),
         ];
+        if !self.removed.is_empty() {
+            known.push(("removed", Json::Arr(self.removed.iter().map(Removed::write).collect())));
+        }
         object(known, &self.extra)
     }
     pub fn find(&self, shot: &str) -> Option<usize> {
@@ -283,6 +325,10 @@ impl Book {
     /// Finds a capture, or the one that took its place.
     pub fn now(&self, shot: &str) -> Option<usize> {
         self.find(shot).or_else(|| self.shots.iter().position(|s| s.under.iter().any(|u| u == shot)))
+    }
+    /// Where a capture taken out belongs now: between its neighbours, if one is still there.
+    pub fn place(&self, r: &Removed) -> usize {
+        self.find(&r.before).or_else(|| self.find(&r.after).map(|i| i + 1)).unwrap_or(r.at.min(self.shots.len()))
     }
     pub fn shot(&mut self, shot: &str) -> Option<&mut Shot> {
         self.shots.iter_mut().find(|s| s.id == shot)

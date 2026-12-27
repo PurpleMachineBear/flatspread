@@ -30,6 +30,11 @@ impl TurnDetector {
         }
     }
 
+    /// For a new connection: remembers only what the last page captured looked like.
+    pub fn anew(self) -> Self {
+        TurnDetector { shot: self.shot, ..Default::default() }
+    }
+
     /// Hears that the brightness is being changed: a view that gets lighter or darker is no page turn.
     pub fn relit(&mut self, now: Instant) {
         if !self.moved {

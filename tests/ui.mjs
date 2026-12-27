@@ -103,6 +103,7 @@ try {
     await click('#pick'); await key('Escape'); assert.equal(await shown('#picked'), false); await click(pg(1)); await until('$("viewer").open'); await key('Escape'); await until('!$("viewer").open');
   });
   await test('only the selected pages are exported', async () => {
+    await until(idle, 120000); // pages still in progress are not exported
     await click(pg(2) + '.querySelector(".tick")'); await click(pg(4), 8); await click('#pExport'); assert.equal(await ev('$("exportForm").which.value'), 'picked'); await picture('export'); await click('#exGo'); await until('!$("exDone").hidden', 60000);
     assert.match(await text('#exFacts'), /^3 pages/); assert.match(await text('#exFile'), /p2-4\.pdf$/); await picture('exported'); await click('#exporter .shut'); assert.equal(readdirSync(join(lib, 'exports')).filter(f => f.endsWith('.pdf')).length, 1);
   });
@@ -110,7 +111,7 @@ try {
   await test('leaving out, removing and moving can be undone', async () => {
     const all = await total(), ids = await ev('S.book.shots.map(s => s.id).join()');
     await click(pg(2) + '.querySelector(".tick")'); await click('#pHide'); await until(`total === ${all - 1}`); await undo(); await until(`total === ${all}`);
-    await click(pg(1) + '.querySelector(".tick")'); assert.equal(await shown('#pNote'), true); await click('#pDel'); await until(`total === ${all - 2}`); await undo(); await until(`total === ${all}`);
+    await click(pg(1) + '.querySelector(".tick")'); assert.match(await text('#pNote'), /facing pages/); await click('#pDel'); await until(`total === ${all - 2}`); await undo(); await until(`total === ${all}`);
     await click(pg(3) + '.querySelector(".tick")'); await click(pg(6), 8); await click('#pMove'); await picture('move'); await ev('$("moveTitle").value = "Second book"'); await click('#moveNew button'); await until(`total === ${all - 4}`); await until('/4 pages to “Second book”/.test($("toastMsg").textContent)'); assert.equal(await ev('S.books.length'), 2);
     await undo(); await until(`total === ${all} && S.books.length === 1`); assert.equal(await ev('S.book.shots.map(s => s.id).join()'), ids);
   });
@@ -133,7 +134,7 @@ try {
   });
   await test('pages left out stay out of an export of selected ones', async () => {
     await click(pg(2) + '.querySelector(".tick")'); await click('#pHide'); await until('list[1].p.hidden'); const pages = '(list => $("grid").querySelectorAll(".pg"))(list)';
-    await click(`(${pages}[1].querySelector('.tick'))`); assert.equal(await ev('$("pExport").disabled'), true); await click(`(${pages}[2].querySelector('.tick'))`); await click('#pExport'); assert.match(await text('#exPicked'), /selected 1 page$/); await click('input[value=pictures]'); await click('#exName'); await send('Input.insertText', { text: 'two: words' }); await click('#exGo'); await until('!$("exDone").hidden', 60000);
+    await click(`(${pages}[1].querySelector('.tick'))`); assert.equal(await ev('$("pExport").disabled'), true); await click(`(${pages}[2].querySelector('.tick'))`); await click('#pExport'); assert.match(await text('#exPicked'), /selected 1 page \(1 more left out of the export\)$/); await click('input[value=pictures]'); await click('#exName'); await send('Input.insertText', { text: 'two: words' }); await click('#exGo'); await until('!$("exDone").hidden', 60000);
     assert.match(await text('#exFacts'), /^1 page/); assert.equal(await text('#exFile'), 'two- words'); assert.deepEqual(readdirSync(join(lib, 'exports', 'two- words')), ['001.jpg']); await key('Escape'); await key('Escape'); await ev('document.activeElement.blur()'); await key('z', process.platform === 'darwin' ? 4 : 2); await until('!list[1].p.hidden');
   });
   await test('a long export shows how far it is and can be stopped', async () => {
@@ -171,7 +172,7 @@ try {
   await test('forgotten pages are put in where they belong', async () => {
     const ids = await ev('S.book.shots.map(s => s.id)'); await click(pg(5)); await click('#vIns'); await until('S.scanner.before'); assert.match(await text('#armedMsg'), /go in before pages 5–6/); assert.equal(await ev('$("armedPics").children.length'), 2); await picture('insert'); await shoot(); await shoot();
     const now = await ev('S.book.shots.map(s => s.id)'); assert.deepEqual([...now.slice(0, 2), ...now.slice(4)], ids); assert.ok(now[2] < now[3]); assert.match(await text('#armedMsg'), /before pages 9–10/); await click('#disarm'); await until('!S.scanner.before'); assert.equal(await shown('#armed'), false);
-    const mod = process.platform === 'darwin' ? 4 : 2; await key('z', mod); await until(`S.book.shots.length === ${ids.length + 1}`); assert.match(await text('#toastMsg'), /^Removed: pages 7–8/); assert.equal(await text('#undo'), 'Put back'); await click('#undo'); await until(`S.book.shots.length === ${ids.length + 2}`); await ev(`askRemove(${JSON.stringify(now.slice(2, 4))})`); await until(`S.book.shots.length === ${ids.length}`);
+    const mod = process.platform === 'darwin' ? 4 : 2; await key('z', mod); await until(`S.book.shots.length === ${ids.length + 1}`); assert.match(await text('#toastMsg'), /^Undone: “Captured: pages 7–8/); assert.equal(await text('#undo'), 'Redo'); await click('#undo'); await until(`S.book.shots.length === ${ids.length + 2}`); await ev(`askRemove(${JSON.stringify(now.slice(2, 4))})`); await until(`S.book.shots.length === ${ids.length}`);
   });
   await test('a key held down removes one photo, not the book', async () => {
     const n = await ev('S.book.shots.length'); await click(pg(1)); await key('Delete', 0, 12); await until(`S.book.shots.length === ${n - 1}`); await wait(400); assert.equal(await ev('S.book.shots.length'), n - 1); await undo(); await until(`S.book.shots.length === ${n}`); await key('Escape');
@@ -191,6 +192,44 @@ try {
   await test('the last capture keeps its place while the next one is worked on', async () => {
     await ev('window.tops = new Set, window.holes = 0, window.watch = setInterval(() => { tops.add($("tools").getBoundingClientRect().top); if ($("last").hidden || !$("lastPages").children.length) holes++; }, 5)'); for (let i = 0; i < 3; i++) await shoot(); await ev('clearInterval(watch)'); assert.equal(await ev('tops.size'), 1); assert.equal(await ev('holes'), 0);
   });
+  await test('one page of a pair has a look of its own', async () => {
+    const wide = () => ev('list.slice(0, 2).map(x => x.p.w > x.p.h)'); assert.deepEqual(await wide(), [false, false]);
+    await click(pg(1)); assert.deepEqual(await ev('[...$("vScope").children].map(b => b.textContent)'), ['Both pages', 'Page 1', 'Page 2']); await click('#vScope button:nth-child(3)'); await click('#vRot'); await until(`list[1].p.w > list[1].p.h && ${idle}`); assert.deepEqual(await wide(), [false, true]);
+    await click('#vColor [data-v=gray]'); await until(`list[1].p.mode === "gray" && ${idle}`); assert.equal(await ev('$("vColor").querySelector("[aria-pressed=true]").dataset.v'), 'gray'); await picture('one-page'); await click('#vScope button:nth-child(2)'); assert.equal(await ev('$("vColor").querySelector("[aria-pressed=true]").dataset.v'), 'color'); await click('#vScope button:nth-child(1)'); assert.equal(await ev('$("vColor").querySelector("[aria-pressed=true]")'), null);
+    const mod = process.platform === 'darwin' ? 4 : 2; await key('z', mod); await until(`!list[1].p.mode && ${idle}`); await key('z', mod); await until(`list[1].p.w < list[1].p.h && ${idle}`); assert.equal(await ev('S.book.shots[0].override === undefined'), true);
+    await key('z', mod + 8); await until(`list[1].p.w > list[1].p.h && ${idle}`); await click('#vOwn'); await until(`list[1].p.w < list[1].p.h && ${idle}`); await key('Escape');
+  });
+  await test('enlarged beside the photo, both show the same place', async () => {
+    await click(pg(1)); await key('c'); await until('!!pair()'); const [x, y] = await place('#vMove figure:nth-child(2)'); await mouse('mouseMoved', [x - 40, y - 90], { button: 'none' }); await mouse('mousePressed', [x - 40, y - 90]); await mouse('mouseReleased', [x - 40, y - 90]); await until('Z > 1 && wrap.classList.contains("linked")');
+    const same = () => ev('(() => { const r = wrap.getBoundingClientRect(), y = r.top + r.height / 2, two = pair(), a = under(r.left + r.width / 4, y, two), b = under(r.left + r.width * 3 / 4, y, two); return [a.k === b.k, Math.abs(a.u - b.u) < .04, Math.abs(a.v - b.v) < .04, Math.abs(b.u - eye.u) < .01]; })()');
+    assert.deepEqual(await same(), [true, true, true, true]); await picture('beside'); const was = await ev('({ ...eye })');
+    await mouse('mousePressed', [x, y]); await mouse('mouseMoved', [x - 60, y - 60]); await mouse('mouseReleased', [x - 60, y - 60]); const now = await ev('({ ...eye })'); assert.ok(now.u > was.u && now.v > was.v, 'dragging moves both'); assert.deepEqual(await same(), [true, true, true, true]);
+    await key('c'); assert.deepEqual(await ev('[photo, Z > 1, wrap.classList.contains("linked"), wrap.scrollTop > 0]'), [false, true, false, true]); await key('0'); await key('Escape');
+  });
+  await test('removed pages wait in a list, and an undo can be taken back', async () => {
+    const n = await total(), mod = process.platform === 'darwin' ? 4 : 2, order = await ev('S.book.shots.map(s => s.id).join()'); const had = await ev('S.book.removed?.length || 0'); await click(pg(3) + '.querySelector(".tick")'); await key('Delete'); await until(`total === ${n - 2}`); await shoot(); const later = await ev('S.book.shots.at(-1).id');
+    await ev('$("toast").hidden = true'); await click('#optsBtn'); await click('#goneBtn'); assert.equal(await ev('$("goneList").children.length'), had + 1); await until('$("goneList").querySelector("img").naturalWidth > 0'); await picture('removed'); await click('#goneList button'); await until(`S.book.shots.map(s => s.id).join() === '${order},${later}'`); if (had) await key('Escape'); await until('!$("gone").open');
+    await key('z', mod); await until(`(S.book.removed?.length || 0) === ${had + 1}`); await key('z', mod + 8); await until(`(S.book.removed?.length || 0) === ${had}`); await until(idle);
+    await key('z', mod); await until(`(S.book.removed?.length || 0) === ${had + 1}`); await key('z', mod); await until(`S.book.shots.at(-1).id !== '${later}'`); await key('z', mod + 8); await until(`S.book.shots.at(-1).id === '${later}'`); await key('z', mod); await until(`S.book.shots.at(-1).id !== '${later}'`); await key('z', mod); await until(`S.book.shots.map(s => s.id).join() === '${order}' && ${idle}`);
+  });
+  await test('what is selected follows its photo', async () => {
+    const mod = process.platform === 'darwin' ? 4 : 2, n = await total(); await ev('(shoot(), 1)'); await until('S.book.shots.at(-1).status === "queued"'); await key('a', mod); await until(`total === ${n + 2} && ${idle}`); assert.equal(await ev('sel.size === list.length'), true);
+    await key('r'); await until('S.scanner.retake'); const old = await ev('S.scanner.retake'); await key(' '); await until(`!S.book.shots.some(s => s.id === '${old}') && ${idle}`); assert.equal(await ev('sel.size === list.length'), true); await key('Escape'); await key('z', mod); await until(`S.book.shots.some(s => s.id === '${old}') && ${idle}`); await ev(`askRemove(['${old}'])`); await until(`total === ${n}`);
+  });
+  await test('nothing asked for is lost while a photo is on its way', async () => {
+    const n = await ev('S.book.shots.length'), last = await ev('S.book.shots.at(-1).id'); await ev('(shoot(), $("lastRe").click(), 1)'); await until('S.scanner.retake'); assert.equal(await ev(`S.scanner.retake !== '${last}' && S.scanner.retake === S.book.shots.at(-1).id`), true); // the one on its way is meant
+    const armed = await ev('S.scanner.retake'); await ev(`askRemove(['${armed}'])`); await until('!S.scanner.retake && $("armed").hidden'); assert.equal(await ev('S.book.shots.length'), n); // pages that are gone cannot be taken again
+    await ev('target(true)'); await until('S.scanner.auto'); await key('r'); await until('S.scanner.retake && !S.scanner.auto'); await ev('openBook(bookId)'); await until('!S.scanner.retake && S.scanner.auto'); await ev('target(false)'); await until('!S.scanner.auto && !S.scanner.taking'); await until(idle);
+    const more = await ev(`S.book.shots.map(s => s.id).slice(${n})`); if (more.length) { await ev(`askRemove(${JSON.stringify(more)})`); await until(`S.book.shots.length === ${n}`); }
+  });
+  await test('keys do what is seen', async () => {
+    const n = await total(); await click('#title'); assert.equal(await shown('#shot'), true); assert.match(await text('#shot'), /^The title is being written/); await key('ArrowLeft'); await key('Escape'); assert.equal(await shown('#shot'), false);
+    await click('#booksBtn'); await key('ArrowLeft'); await key('Escape'); await key(' '); await until(`total === ${n + 2} && ${idle}`); assert.equal(await ev('$("books").open'), false); await ev('askRemove([S.book.shots.at(-1).id])'); await until(`total === ${n}`);
+    await ev('scroller.scrollTop = 0'); await ev('(focusKey = list[2].key, grid(), tileOf(focusKey).focus())'); await key('Tab', 8); await key('Tab'); const next = await ev('list[4].key'); await key(' '); await until('sel.size === 1'); await key('Delete'); await until(`total === ${n - 2}`); await until(`document.activeElement.dataset?.key === '${next}'`); await undo(); await until(`total === ${n} && ${idle}`);
+  });
+  await test('selecting moves nothing', async () => {
+    await ev('toEnd()'); await click('#pick'); const y = () => ev('Math.round(scroller.scrollTop)'), top = await y(); await ev('($("grid").lastElementChild.firstElementChild.click(), 1)'); assert.equal(await ev('sel.size'), 1); assert.equal(await y(), top); await ev('(shoot(), 1)'); const n = await total(); await until(`total === ${n + 2} && ${idle}`); assert.equal(await y(), top); await key('Escape'); assert.equal(await shown('#pill'), true); await ev('askRemove([S.book.shots.at(-1).id])'); await until(`total === ${n}`); await ev('toEnd()');
+  });
   await test('the last steps can be undone long after their message is gone', async () => {
     const all = await total(), mod = process.platform === 'darwin' ? 4 : 2; await click(pg(1) + '.querySelector(".tick")'); await click('#pDel'); await until(`total === ${all - 2}`); await click(pg(2) + '.querySelector(".tick")'); await click('#pHide'); await until(`total === ${all - 3}`);
     await ev('$("toast").hidden = true'); await key('z', mod); await until(`total === ${all - 2}`); await key('z', mod); await until(`total === ${all}`);
@@ -205,14 +244,15 @@ try {
     await ev('(async () => { const c = Object.assign(document.createElement("canvas"), { width: 800, height: 600 }); c.getContext("2d").fillRect(0, 0, 800, 600); await fetch(`/api/books/${bookId}/import`, { method: "POST", body: await new Promise(f => c.toBlob(f, "image/jpeg")) }); })()'); await until(`S.book.shots.length === ${n + 1} && ${idle}`);
     assert.equal(await ev('places()'), start); await ev('toEnd()');
     assert.match(await text('#warnMsg'), /^1 photo failed/); assert.equal(await total(), pages); assert.match(await text('#lastNote'), /^No page found/); await picture('failed');
-    await click('#export'); assert.match(await text('#exWarn'), /^1 photo failed\. The pages will be missing\./); await picture('export-warning'); await click('#exCheck'); await until('$("viewer").open'); await ev('open(list.find(x => x.s.status === "error").key)'); assert.match(await text('#vCaps'), /^No page found/); await picture('failed-viewer'); await key('Delete'); await until(`S.book.shots.length === ${n}`); await key('Escape'); assert.equal(await ev('lost'), 0);
+    await click('#export'); assert.match(await text('#exWarn'), /^1 photo failed\. The pages will be missing\./); await picture('export-warning'); await key('Escape'); await click('(document.querySelector(".pg:not(.bad) .tick"))'); await click('#pExport'); assert.equal(await shown('#exNote'), false); await click('#exWhich input[value=all]'); assert.equal(await shown('#exNote'), true); // only what goes into the file counts
+    await click('#exCheck'); await until('$("viewer").open'); await ev('clear()'); await ev('open(list.find(x => x.s.status === "error").key)'); assert.match(await text('#vCaps'), /^No page found/); await picture('failed-viewer'); await key('Delete'); await until(`S.book.shots.length === ${n}`); await key('Escape'); assert.equal(await ev('lost'), 0);
   });
   await test('book settings are applied to every page', async () => { await click('#optsBtn'); await picture('settings'); await ev('window.tops = new Set, window.watch = setInterval(() => tops.add($("optsBtn").getBoundingClientRect().top), 5)'); await click('#opts [data-v=gray]'); await until(`S.book.options.color === 'gray' && ${idle}`, 180000); assert.match(await text('#optsNow'), /Gray/); await click('#opts [data-v=color]'); await until(`S.book.options.color === 'color' && ${idle}`, 180000); await ev('clearInterval(watch)'); assert.equal(await ev('tops.size'), 1); await key('Escape'); assert.equal(await shown('#opts'), false); });
   await test('the shutter works beside the open settings, and they close when the keyboard moves on', async () => {
     const n = await ev('S.book.shots.length'), o = await ev('JSON.stringify(S.book.options)'); await click('#optsBtn'); await key(' '); await until(`S.book.shots.length === ${n + 1} && ${idle}`); assert.equal(await ev('JSON.stringify(S.book.options)'), o); await key('Escape'); assert.equal(await shown('#opts'), false);
     await ev('$("gear").focus()'); await key('Tab'); await key('Tab', 8); await key('Enter'); assert.equal(await ev('document.activeElement.id + document.activeElement.matches(":focus-visible")'), 'langtrue'); await key('Tab'); assert.equal(await shown('#prefs'), true); await key('Tab'); assert.equal(await shown('#prefs'), false); assert.equal(await ev('document.activeElement.id'), 'gear'); await ev('document.activeElement.blur()');
   });
-  await test('a book that reads right to left runs that way', async () => { await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); const [a, b] = [await place(pg(1)), await place(pg(2))]; assert.ok(a[0] > b[0]); await picture('right-to-left'); await click(pg(1)); await click('#vPrev'); assert.match(await text('#vPos'), /^Pages 3–4/); await key('ArrowRight'); assert.match(await text('#vPos'), /^Pages 1–2/); assert.equal(await ev('$("vNext").disabled'), true); await key('Escape'); await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`!S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); });
+  await test('a book that reads right to left runs that way', async () => { await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); const [a, b] = [await place(pg(1)), await place(pg(2))]; assert.ok(a[0] > b[0]); assert.deepEqual(await ev('[picking, sel.size, $("opts").hidden]'), [false, 0, true]); await picture('right-to-left'); await click(pg(1)); await click('#vPrev'); assert.match(await text('#vPos'), /^Pages 3–4/); await key('ArrowRight'); assert.match(await text('#vPos'), /^Pages 1–2/); assert.equal(await ev('$("vNext").disabled'), true); await key('Escape'); await click('#optsBtn'); await click('[data-opt=swapLR]'); await until(`!S.book.options.swapLR && ${idle}`, 180000); await key('Escape'); });
   await test('the projector turns, freezes and draws', async () => {
     await click('#project'); await until('!stage.hidden && $("sImg").naturalWidth'); await key('r'); assert.equal(await ev('V.a'), 90); await key(' '); assert.equal(await shown('#sHold'), true); await key(' '); await key('p'); await click('#sMove'); assert.equal(await ev('$("sInk").children.length'), 1);
     const [x, y] = await place('#sMove'); await mouse('mousePressed', [20, 60]); for (let i = 1; i < 9; i++) await mouse('mouseMoved', [20 + i * x / 8, 60 + i * y / 8]); await mouse('mouseReleased', [20 + x, 60 + y]);
@@ -250,7 +290,7 @@ try {
     })()`);
     assert.notEqual(sizes[0], sizes[1]); await until(`!importing && S.book.shots.length === 2 && ${idle}`, 180000); assert.match(await text('#toastMsg'), /^Imported 2 photos\.\n1 file is no photo and was skipped\.$/);
     assert.deepEqual(await ev('Promise.all(S.book.shots.map(async s => (await (await fetch(`/raw/${bookId}/${s.id}`)).blob()).size))'), sizes);
-    await key('z', process.platform === 'darwin' ? 4 : 2); await until(`bookId === '${from}'`); await wait(300); assert.equal(await ev(`S.books.some(b => b.id === '${made}')`), true); // undoing a new book spares its photos
+    await ev('(undone.pop(), 1)'); await key('z', process.platform === 'darwin' ? 4 : 2); await until(`bookId === '${from}'`); await wait(300); assert.equal(await ev(`S.books.some(b => b.id === '${made}')`), true); // undoing a new book spares its photos
     await ev(`openBook('${made}')`); await until('S.book.shots.length === 2'); const [one, two] = await ev('S.book.shots.map(s => s.id)'); await click(pg(3) + '.querySelector(".tick")'); await click('#pMove');
     await click(`(() => [...document.querySelectorAll("#moveList .open")].find(b => b.innerText.includes("First book")))()`); await until(`S.book.shots.map(s => s.id).join() === '${one}'`);
     // The trash of this computer is not for tests: only what would be asked for is looked at.
@@ -260,6 +300,12 @@ try {
     await until(`S.book.id === '${from}' && total === ${had + 2} && S.book.shots.at(-1).id === '${two}' && ${idle}`);
   });
   await test('without the scanner the pages take the whole width', async () => { await click('#unplug'); await until('S.scanner.status === "off"'); assert.equal(await shown('#scan'), false); assert.equal(await shown('#connect'), true); assert.equal(await ev('$("export").classList.contains("primary")'), true); await picture('library'); });
+  await test('a message stands in front of an open dialog, and its undo works there', async () => {
+    const n = await total(); await click(pg(1) + '.querySelector(".tick")'); await click('#pMove'); assert.equal(await ev('$("moveGo").disabled'), true);
+    await ev('$("moveAfter").focus()'); await send('Input.insertText', { text: '1' }); await click('#moveGo'); await until('!$("toast").hidden && $("toast").parentNode === $("mover")'); assert.match(await text('#toastMsg'), /^Page 1 is one of those/); await picture('refused-move');
+    await ev('$("moveAfter").select()'); await send('Input.insertText', { text: '9999' }); await click('#moveGo'); await until('$("toastMsg").textContent === "There is no page 9999."'); await key('Escape'); await until('$("toast").parentNode === document.body');
+    await click('#pHide'); await until(`total === ${n - 1}`); await click('#booksBtn'); assert.equal(await ev('$("toast").parentNode === $("books")'), true); await click('#undo'); await until(`total === ${n}`); assert.equal(await ev('$("books").open'), true); await key('Escape');
+  });
   await test('small and dark windows hold everything', async () => {
     const over = () => ev('[...document.querySelectorAll("header > *, #controls > *, #more > *, #tools > *")].filter(e => e.checkVisibility() && e.getBoundingClientRect().right > innerWidth + 1).map(e => e.id || e.className).join()');
     await look(900, 640, true); await picture('small-dark'); assert.equal(await over(), ''); await click('#connect'); await until('frames'); await picture('small-scan'); assert.equal(await over(), ''); assert.equal(await ev('(r => r.height > 150)($("view").getBoundingClientRect())'), true);

@@ -3,7 +3,7 @@
 use super::book::*;
 use super::reader::{self, Leaf, Reader};
 use super::{msg, numbers, Changes, Fail};
-use crate::core::{self, layout::NO_PAGE, pipeline::ColorMode, Options, Page, Shape};
+use crate::core::{self, layout::{Side, NO_PAGE}, pipeline::ColorMode, Options, Page, Shape};
 use crate::sys::{self, lock, write_atomic, write_durable};
 use crate::{buf, jpeg, par, pdf, text};
 use std::collections::{HashMap, VecDeque};
@@ -94,7 +94,7 @@ struct Open {
     book: Book,
     stamp: Stamp,                // book.json as we last wrote or read it
     text: u64,                   // a hash of what it held then
-    gone: HashMap<String, Gone>, // captures removed in this session, for undo
+    gone: HashMap<String, Gone>, // captures replaced in this session, for undo
     made: u64,                   // changes so far, and how many of them are on the disk
     saved: u64,
     writing: bool, // book.json is changing right now, and by us
@@ -110,7 +110,7 @@ impl Open {
 struct Gone {
     at: usize,
     shot: Shot,
-    by: Option<String>, // the capture that took its place
+    by: String, // the capture that took its place
 }
 
 /// What the list of books shows.
@@ -373,7 +373,7 @@ impl Library {
     /// Whether every page of a finished capture is there; a power cut can lose them.
     fn complete(&self, book: &str, s: &Shot) -> bool {
         let has = |i, ext| fs::metadata(self.page_path(book, &s.id, s.made, i, ext)).is_ok_and(|m| m.len() > 0);
-        (0..s.pages.len()).all(|i| has(i, ".jpg") && (s.mode != color_name(ColorMode::Bw) || has(i, ".bits")))
+        (0..s.pages.len()).all(|i| has(i, ".jpg") && (s.mode_of(i) != ColorMode::Bw || has(i, ".bits")))
     }
 
     /// Takes in a book from disk and queues what is unfinished or outdated.
@@ -497,7 +497,7 @@ impl Library {
         let now = sys::now();
         let title = title.trim();
         let title = if title.is_empty() { now.minute() } else { title.to_string() };
-        let book = Book { id: new_id(), title, created: now.rfc3339(), options: Options::default(), more: Vec::new(), shots: Vec::new(), extra: Vec::new() };
+        let book = Book { id: new_id(), title, created: now.rfc3339(), options: Options::default(), more: Vec::new(), shots: Vec::new(), removed: Vec::new(), extra: Vec::new() };
         for d in ["raw", "pages", "removed"] {
             fs::create_dir_all(self.dir(&book.id).join(d))?;
         }
@@ -583,7 +583,7 @@ impl Library {
                     s.pages = was.pages.iter().map(|p| PageInfo { side: p.side.clone(), w: p.w, h: p.h, hidden: p.hidden, ..Default::default() }).collect();
                     // What a lamp hides in this photo may be seen in those before it.
                     s.under = std::iter::once(&o.book.shots[i].id).chain(&o.book.shots[i].under).take(OLDER).cloned().collect();
-                    let by = Some(s.id.clone());
+                    let by = s.id.clone();
                     let shot = std::mem::replace(&mut o.book.shots[i], s);
                     old = Some(shot.id.clone());
                     o.gone.insert(shot.id.clone(), Gone { at: i, shot, by });
@@ -653,8 +653,10 @@ impl Library {
         self.edit(book, |o| {
             for shot in shots {
                 let i = o.book.find(shot).ok_or_else(Fail::not_found)?;
-                let s = o.book.shots.remove(i);
-                o.gone.insert(shot.clone(), Gone { at: i, shot: s, by: None });
+                let next = |k: Option<usize>| k.and_then(|k| o.book.shots.get(k)).map_or(String::new(), |s| s.id.clone());
+                let (after, before) = (next(i.checked_sub(1)), next(Some(i + 1)));
+                let shot = o.book.shots.remove(i);
+                o.book.removed.push(Removed { at: i, after, before, shot });
             }
             Ok(())
         })?;
@@ -662,8 +664,9 @@ impl Library {
         Ok(())
     }
 
-    /// Brings back captures removed or replaced since the app started, named in the order they
-    /// went. One that took the place of another goes in turn, and can be brought back just the same.
+    /// Brings back captures that were removed, or replaced since the app started, named in the
+    /// order they went. One that took the place of another goes in turn, and can be brought back
+    /// just the same.
     pub fn restore(&self, book: &str, shots: &[String]) -> Res<()> {
         let (mut out, mut failed) = (Vec::new(), None);
         self.edit_and_run(book, Wish::Changed, |o, run| {
@@ -671,20 +674,34 @@ impl Library {
                 // One whose photo cannot be had must not keep the others from coming back.
                 let d = self.dir(book);
                 let back = |n: String| fs::rename(d.join("removed").join(&n), d.join("raw").join(&n));
-                let known = o.gone.contains_key(shot);
+                let taken = o.book.removed.iter().position(|r| r.shot.id == *shot);
+                let known = taken.is_some() || o.gone.contains_key(shot);
                 if let Err(e) = if known { back(format!("{shot}.jpg")).map_err(Fail::from) } else { Err(Fail::not_found()) } {
                     failed = Some(e);
+                    if !d.join("removed").join(format!("{shot}.jpg")).exists() {
+                        o.book.removed.retain(|r| r.shot.id != *shot); // somebody emptied the folder
+                    }
                     continue;
                 }
                 let _ = back(format!("{shot}.laser.jpg"));
-                let Some(Gone { at, shot: mut s, by }) = o.gone.remove(shot) else { continue };
-                s.redo();
-                run.push((s.id.clone(), s.rev));
-                match by.and_then(|by| o.book.find(&by)) {
+                let mut again = |mut s: Shot| {
+                    s.redo();
+                    run.push((s.id.clone(), s.rev));
+                    s
+                };
+                if let Some(k) = taken {
+                    let r = o.book.removed.remove(k);
+                    let i = o.book.place(&r);
+                    o.book.shots.insert(i, again(r.shot));
+                    continue;
+                }
+                let Some(Gone { at, shot: s, by }) = o.gone.remove(shot) else { continue };
+                let s = again(s);
+                match o.book.find(&by) {
                     Some(i) => {
                         let newer = std::mem::replace(&mut o.book.shots[i], s);
                         out.push(newer.id.clone());
-                        o.gone.insert(newer.id.clone(), Gone { at: i, shot: newer, by: Some(shot.clone()) });
+                        o.gone.insert(newer.id.clone(), Gone { at: i, shot: newer, by: shot.clone() });
                     }
                     None => o.book.shots.insert(at.min(o.book.shots.len()), s),
                 }
@@ -983,12 +1000,21 @@ impl Library {
             o.rotate = (o.rotate + jpeg::turned(&raw)) % 360; // a photo from a telephone
         }
         let o = &o;
-        let (pages, t) = core::process(&raw, laser.as_deref(), calib.as_deref(), &near, &older, o)?;
+        let (mut pages, t) = core::process(&raw, laser.as_deref(), calib.as_deref(), &near, &older, o)?;
+        // Whatever shows the photo turns it as the camera says.
+        let shown = jpeg::turned(&raw);
+        pages.iter_mut().flat_map(|p| &mut p.map).for_each(|p| (p.x, p.y) = match shown {
+            90 => (1.0 - p.y, p.x),
+            180 => (1.0 - p.x, 1.0 - p.y),
+            270 => (p.y, 1.0 - p.x),
+            _ => (p.x, p.y),
+        });
         let dpi = pages.iter().find_map(|p| p.dpi);
         for r in par::map(pages.len(), |i| self.store(j, i, &pages[i])) {
             r?;
         }
-        let info = |p: Page| PageInfo { side: p.side.code().into(), w: p.w as i64, h: p.h as i64, finger: p.finger, covered: p.covered, blurred: p.blurred, glare: p.glare, laser: p.laser, ..Default::default() };
+        let own = |p: &Page| Some(color_name(o.of(p.side).color)).filter(|c| *c != color_name(o.color)).unwrap_or_default().to_string();
+        let info = |p: Page| PageInfo { mode: own(&p), side: p.side.code().into(), w: p.w as i64, h: p.h as i64, finger: p.finger, covered: p.covered, blurred: p.blurred, glare: p.glare, laser: p.laser, ..Default::default() };
         Ok((pages.into_iter().map(info).collect(), t.total.as_millis() as i64, dpi))
     }
 
@@ -1016,6 +1042,8 @@ impl Library {
         if let Some(s) = &p.shape {
             put(".shape", &s.save(ENGINE as u32))?;
         }
+        let map: Vec<String> = p.map.iter().flat_map(|p| [p.x, p.y]).map(|v| format!("{v:.4}")).collect();
+        put(".map", format!("[{}]", map.join(",")).as_bytes())?;
         let (pix, w, h) = jpeg::decode(&p.jpeg, 4)?;
         put(".thumb.jpg", &jpeg::encode(&pix, w, h, 3, 75)?)
     }
@@ -1150,9 +1178,10 @@ impl Library {
         let mut sizes = pdf::alike(&some).into_iter();
         let sheets: Vec<Option<pdf::Sheet>> = (seen.iter().zip(&plain))
             .map(|((s, i), &plain)| {
+                let o = s.over.as_ref().unwrap_or(&b.options);
                 let left = match s.pages[*i].side.as_str() {
-                    "L" if b.options.turn == 0 => 0.0,
-                    "R" if b.options.turn == 0 => 1.0,
+                    "L" if o.of(Side::Left).turn == 0 => 0.0,
+                    "R" if o.of(Side::Right).turn == 0 => 1.0,
                     _ => 0.5,
                 };
                 if plain { sizes.next().map(|(w, h)| pdf::Sheet { w, h, left }) } else { None }
@@ -1215,7 +1244,7 @@ impl Library {
     /// Gets one page ready for the PDF.
     fn sheet(&self, book: &str, s: &Shot, i: usize, small: bool) -> Res<Sheet> {
         let get = |ext| fs::read(self.page_path(book, &s.id, s.made, i, ext));
-        let mode = [ColorMode::Bw, ColorMode::Gray].into_iter().find(|&m| color_name(m) == s.mode).unwrap_or(ColorMode::Clean);
+        let mode = s.mode_of(i);
         let mut words = get(reader::EXT).ok().and_then(|b| text::read(&b));
         let (mut w, mut h, mut dpi) = (s.pages[i].w as usize, s.pages[i].h as usize, s.dpi);
         let mut image = get(if mode == ColorMode::Bw { ".bits" } else { ".jpg" })?;
