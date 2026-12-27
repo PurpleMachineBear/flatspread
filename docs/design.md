@@ -1,0 +1,143 @@
+# Design
+
+One Cargo package without any crates: two binaries, plus a page of HTML, CSS and JavaScript that
+is compiled in.
+
+| Module | Work |
+|---|---|
+| `core` | from a photo to clean pages; knows nothing of files or devices |
+| `px`, `par`, `buf` | inner loops (NEON on arm64, plain code elsewhere), thread pool, reuse of large buffers |
+| `jpeg`, `fax`, `pdf`, `text` | JPEG through libjpeg-turbo, CCITT G4, PDF with a layer of invisible text |
+| `ocr` | text recognition, in a child process that ends when there is nothing to read; Core ML on macOS, ONNX Runtime elsewhere |
+| `device` | USB through libusb, the scanner's protocol, and the helper for macOS |
+| `app` | books on disk, scanner state, and the HTTP interface on the loopback address |
+| `os`, `window.m`, `sys`, `lang` | what differs between systems |
+
+## From a photo to pages
+
+1. **Outline.** The pages are found in a small copy as what is brighter than the background, each
+   compared with the light around it, so that one page may lie in the shade. If the desk is not
+   dark, the picture is flooded from its rim and from its middle instead, gentle slopes of
+   brightness and color first, and the floods meet along the edge of the paper
+   (`core/contour.rs`). On a dark desk, dark covers and brown pages are found as what is a little
+   brighter than the rim of the picture, if it has the shape of a book. A page may also run out of
+   the picture, lie askew or upside down.
+
+   What sticks out beside or below a page may be print (a black header, a tab) or another sheet of
+   the stack. The evidence is weighed: a sheet lies lower, casts a shadow, ends in a straight edge
+   parallel to the page and has its own margin; print ends where the paper ends. Hands are told by
+   colour, relative to white paper under the same lamps and to how much light there is, so that
+   dark skin and hands in the shade are found and printed red is not. The edge of the page is
+   drawn across a hand along a curve that most of the visible edge agrees on; the curves of all
+   borders share one warp, and both pages are equally tall at the gutter.
+
+   Not all that has the colour of skin is a hand. A hand reaches in from the rim of the picture; a
+   printed face does not, even with a finger on it. Whether it was a face is checked once the page
+   is found: if most of it lies beside the page it was a hand, and the page is looked for again. A
+   printed frame near the edge is not the edge of the paper, which has nothing but desk beyond it.
+
+   The spine is the valley between the pages; the laser lines have a kink there, which decides
+   where they can be seen. Two pages are made if there is a gutter, not because the picture is wide.
+2. **Height.** The scanner takes a second picture with three laser lines across the book. Where
+   the paper is higher, a line moves up. The maker's calibration, read from the scanner, turns
+   that into millimetres for every column (`core/laser.rs`). Without it the values of a typical
+   scanner serve. The middle of a line is burnt out to white between two bands of red, and the
+   bands are as bright as the print they lie on; so the white core is measured, not the red. Every
+   place then gets the widest parabola that still agrees with all narrower ones: flat covers come
+   out flat, and the drop into the gutter stays sharp. At the side of a thick book the line falls
+   off a cliff; which light belongs to which of the three lines is settled there by the order they
+   lie in. The laser picture is taken a moment after
+   the photo; where the two show different print, the page was already being turned, and its
+   heights are not used (`core/blur.rs`).
+3. **Unrolling.** The surface between the lines is taken as straight, and the page is unrolled
+   along its arc length with perspective and lens distortion removed (`core/surface.rs`). Photos
+   without laser lines are unrolled from the curve of the page edges.
+
+   Paper bends but does not stretch, and a full solution of that was tried: a net of 33 by 25 points
+   that keeps all its lengths, bends as little as it can and passes through the laser lines and the
+   edges. It is right, and up to 15 times better on simulated sheets rolled askew. On 142 real
+   pages of open books it left lines as bent as this simpler model does (0.13 and 0.10 mm in the
+   median, before any text is used), so the simpler one stayed.
+4. **Lines of text.** What is left over is measured on the text itself: neighbouring strips of the
+   page are matched at several heights and widths, and one smooth surface is fitted to all the
+   offsets at once (`Sheet::align`). Nothing is changed where there is nothing to read or where
+   the offsets do not agree, so that pictures stay as they are. In the same way margins, frames
+   and rules are set upright (`Sheet::plumb`). What text shows about the paper between the lasers
+   changes little from page to page, so a page without text starts from what the pages near it
+   have in common (`core/shape.rs`). A statistical model of the whole book, which also weighs how much
+   alike the laser lines are, was tried on 518 pages whose text was hidden from it: 0.12 mm off
+   instead of 0.13 on average, 0.20 instead of 0.25 for the worst tenth. That is less than a pixel,
+   so it was left out.
+5. **Light.** How the two lamps light the desk was measured once, on 230 pages. With the height
+   and the slope of the paper from the lasers this says how bright white paper would be at every
+   place, to 1 % for half of it. What is left is one smooth surface per page, grown from squares
+   that are surely white (`core/light.rs`). Two such surfaces are tried, one from what is as light
+   as expected, one from what the edges alone tell to be paper; paper is the lightest thing on a
+   page, so the better one has most of the page follow it and nothing brighter. Whatever ends at
+   an edge and is even in itself is a printed tint and keeps its colour; what is not even is a
+   picture and keeps its tones; what fades without an edge is shade and goes. A background that is
+   printed with a gradient fades, too. The page beside it tells the two apart: the lamps shine on
+   both, so if one gets darker towards the edge by a third more than the other, that is ink.
+6. **Cleaning.** Fingers and finger cots are found at the edge by colour and shape and filled in
+   with what goes on below: what lies on both sides of the finger, a band that runs out of the
+   page, or the ground around it. A hand that hides much of a page stays, told from a printed
+   picture by the arm that reaches in from outside the view. A page is flagged if they may cover
+   text, or if the photo is blurred compared with the laser picture.
+   Pencil and pale lines are told from what shines through the paper by their sharpness, as the
+   other side is blurred by the paper itself; black and white pages use the same judgement. Dust is
+   a lone mark with less ink than any character, in square millimetres. A photo is blurred if it
+   is less sharp than the laser picture in one direction, as a moved page is.
+   At the border, what is dark or shaded all the way out is junk and goes; what has paper around
+   it, or runs in from the border as a line, is print and stays (`clean::tidy`). A line down the
+   side is a printed rule if it is black, upright, straight and of one width, and the gutter if
+   not. Where glossy paper mirrors the lamps, the scanner's own sharpening puts black specks
+   between the burnt-out spots. The laser picture has none, so what is dark in the photo but not
+   there was never printed, and what is burnt out in the photo but dark there is taken from it
+   (`core/glare.rs`). A retake with the book moved a little shows what is still missing: both
+   pages are flat by then, so the older one only needs a small shift and stretch, measured on the
+   print around the gap, to fill it. Where that print does not agree, as on another page, nothing
+   is taken over (`core/mend.rs`).
+
+None of the steps asks what kind of book it is. Some of their limits follow from geometry, some
+were measured on this scanner (the lamps, the noise, the white balance), and some are tuned: how
+even a tint has to be, how large a picture is at least, how much evidence makes a second sheet.
+These were set on five books and tried on simulated ones and on photos altered in many ways, not
+on every book there is; a photo that goes wrong is welcome as a report. The size of the paper is known from the height of
+the camera, so PDFs print in the original size. Scans of one book differ by a few millimetres in
+how much of the gutter can be seen; in a PDF they lie on sheets of one size, each at its outer
+edge (`pdf::alike`).
+
+## Files
+
+A book is a folder in the library: `book.json`, `raw` (photos, never changed), `pages` (results)
+and `removed`. Pages can always be made again from `raw`; when the algorithms change, `ENGINE` in
+`app/library.rs` is raised and the pages are rebuilt: the ones in view first, two photos at a time,
+each on all cores. A photo that brings the app down twice is left out the third time.
+
+Files are written under another name first and then put in place, photos before the entry in
+`book.json`, so that a crash leaves either the old state or the new one. Removed books go to the
+system's trash when the app ends; until then the removal can be undone. Exports run on their own and
+do not wait for the text recognition of other books.
+
+## Speed and memory
+
+The scanner's photo has 41 million pixels. It is decoded at full size once, and everything that
+only looks for shapes works on small copies. The inner loops use NEON on arm64. Large buffers go
+back to the system through an allocator of our own (`sys.rs`), as macOS keeps what a program has
+freed; without it the app would hold twice as much when idle. In the window most memory goes to
+unpacked thumbnails, so small ones are sent at half the size. The text models run on the Neural
+Engine of a Mac; two layers of the detector were too large for it and are split in parts.
+
+## Access
+
+The interface listens on this computer only (127.x.y.z), on a port that changes with each start and
+on Linux an address that does, too, as browsers share cookies between ports. It answers only
+to the token that the app hands to its own window. On macOS the helper runs as root, is started
+through the system's password prompt, and accepts three commands: take a photo, set the
+brightness, quit. An app made by `build.sh` compares the checksum of the helper just before it
+starts, as root, from a copy that only root can change; a plain `cargo build` leaves that out.
+
+## A further language
+
+Add it to `LANGS` and `TABLES` in `ui/lang.js`, and to `ALL` and `choose` in `src/lang.rs`; the
+compiler then points out the few texts outside the page. `cargo test` tells what is missing.

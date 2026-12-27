@@ -1,0 +1,127 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+@interface PLDelegate : NSObject <NSApplicationDelegate, WKUIDelegate>
+@property(strong) NSWindow *win;
+@property(strong) WKWebView *web;
+@property(strong) NSURL *url;
+@property void (*quit)(void);
+@end
+
+@implementation PLDelegate
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+	NSRect r = NSMakeRect(0, 0, 1320, 860);
+	self.win = [[NSWindow alloc] initWithContentRect:r
+		styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+		backing:NSBackingStoreBuffered defer:NO];
+	self.win.title = @"Flatspread";
+	self.win.minSize = NSMakeSize(900, 600);
+	self.win.releasedWhenClosed = NO;
+	WKWebViewConfiguration *c = [WKWebViewConfiguration new];
+	if ([c.preferences respondsToSelector:NSSelectorFromString(@"setElementFullscreenEnabled:")]) // since macOS 12.3
+		[c.preferences setValue:@YES forKey:@"elementFullscreenEnabled"]; // for projector mode
+	c.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone; // the sounds after a capture
+	self.web = [[WKWebView alloc] initWithFrame:r configuration:c];
+	self.web.UIDelegate = self;
+	self.win.contentView = self.web;
+	[self.win center];
+	[self.win setFrameAutosaveName:@"main"];
+	[self.web loadRequest:[NSURLRequest requestWithURL:self.url]];
+	[self.win makeKeyAndOrderFront:nil];
+	[self.win makeFirstResponder:self.web];
+	[NSApp activateIgnoringOtherApps:YES];
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
+	// Disconnecting the scanner and storing what it still sends may take a moment. To say so,
+	// instead of refusing, lets macOS go on when it is logging out or shutting down.
+	[self.win orderOut:nil];
+	void (*quit)(void) = self.quit;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		quit();
+		[self performSelectorOnMainThread:@selector(gone) withObject:nil waitUntilDone:NO modes:@[NSModalPanelRunLoopMode, NSDefaultRunLoopMode]];
+	});
+	return NSTerminateLater;
+}
+- (void)gone { [NSApp replyToApplicationShouldTerminate:YES]; }
+// The size of everything, for tired eyes.
+- (void)plain:(id)s { self.web.pageZoom = 1; }
+- (void)larger:(id)s { self.web.pageZoom = MIN(self.web.pageZoom * 1.1, 2.5); }
+- (void)smaller:(id)s { self.web.pageZoom = MAX(self.web.pageZoom / 1.1, .6); }
+- (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)p initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
+	NSOpenPanel *o = [NSOpenPanel openPanel];
+	o.allowsMultipleSelection = p.allowsMultipleSelection;
+	[o beginSheetModalForWindow:self.win completionHandler:^(NSModalResponse r) { done(r == NSModalResponseOK ? o.URLs : nil); }];
+}
+@end
+
+static NSMenuItem *item(NSMenu *m, NSString *t, SEL s, NSString *k) { return [m addItemWithTitle:t action:s keyEquivalent:k]; }
+
+// Makes what macOS adds itself, such as file panels, appear in the language of the app.
+void useLanguage(const char *l) {
+	@autoreleasepool {
+		NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+		NSMutableDictionary *a = [[d volatileDomainForName:NSArgumentDomain] mutableCopy] ?: [NSMutableDictionary new];
+		a[@"AppleLanguages"] = @[@(l)];
+		[d setVolatileDomain:a forName:NSArgumentDomain];
+	}
+}
+
+// Returns what went wrong, if anything.
+const char *moveToTrash(const char *path) {
+	@autoreleasepool {
+		NSError *e = nil;
+		BOOL ok = [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:@(path)] resultingItemURL:nil error:&e];
+		return ok ? NULL : strdup((e.localizedDescription ?: @"The trash is not available.").UTF8String);
+	}
+}
+
+// The languages the user reads, best first, between commas.
+const char *systemLanguages(void) {
+	@autoreleasepool { return strdup([[NSLocale preferredLanguages] componentsJoinedByString:@","].UTF8String); }
+}
+
+// The texts are those of the menus, in the order used below.
+void runWindow(const char *url, const char *const *texts, void (*quit)(void)) {
+	@autoreleasepool {
+		[NSApplication sharedApplication];
+		NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+		static PLDelegate *d;
+		d = [PLDelegate new];
+		d.url = [NSURL URLWithString:@(url)];
+		d.quit = quit;
+		NSApp.delegate = d;
+		NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@(texts[2])];
+		item(app, @(texts[0]), @selector(hide:), @"h");
+		item(app, @(texts[1]), @selector(terminate:), @"q");
+		item(edit, @(texts[3]), @selector(undo:), @"z");
+		item(edit, @(texts[4]), @selector(cut:), @"x");
+		item(edit, @(texts[5]), @selector(copy:), @"c");
+		item(edit, @(texts[6]), @selector(paste:), @"v");
+		item(edit, @(texts[7]), @selector(selectAll:), @"a");
+		NSMenu *view = [[NSMenu alloc] initWithTitle:@(texts[8])], *win = [[NSMenu alloc] initWithTitle:@(texts[12])];
+		item(view, @(texts[9]), @selector(plain:), @"0");
+		item(view, @(texts[10]), @selector(larger:), @"+");
+		NSMenuItem *bare = item(view, @(texts[10]), @selector(larger:), @"="); // the same key without shift
+		bare.hidden = bare.allowsKeyEquivalentWhenHidden = YES;
+		item(view, @(texts[11]), @selector(smaller:), @"-");
+		item(win, @(texts[13]), @selector(performMiniaturize:), @"m");
+		item(win, @(texts[14]), @selector(performClose:), @"w");
+		for (NSMenu *m in @[app, edit, view, win]) { NSMenuItem *i = [NSMenuItem new]; i.submenu = m; [bar addItem:i]; }
+		NSApp.mainMenu = bar;
+		NSApp.windowsMenu = win;
+		[NSApp run];
+	}
+}
+
+void showAlert(const char *text) {
+	@autoreleasepool {
+		[NSApplication sharedApplication];
+		NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+		[NSApp activateIgnoringOtherApps:YES];
+		NSAlert *a = [NSAlert new];
+		a.messageText = @"Flatspread";
+		a.informativeText = @(text);
+		[a runModal];
+	}
+}

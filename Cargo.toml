@@ -1,0 +1,28 @@
+[package]
+name = "flatspread"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+description = "Scans books with a CZUR overhead scanner"
+publish = false
+build = "build.rs"
+default-run = "flatspread"
+
+[[bin]]
+name = "flatspread"
+path = "src/main.rs"
+
+[[bin]] # the small part that needs administrator rights
+name = "flatspread-usb"
+path = "src/bin/flatspread-usb.rs"
+test = false
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.test]
+opt-level = 3

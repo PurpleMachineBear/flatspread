@@ -1,0 +1,404 @@
+//! Owns the scanner connection, the live preview and automatic capture on page turns.
+
+use super::library::{Library, Place};
+use super::turn::TurnDetector;
+use super::{msg, Changes, Fail};
+use crate::device::{Event, Source, MAX_LIGHT};
+use crate::sys::lock;
+use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a photo may take to arrive.
+const PHOTO_WAIT: Duration = Duration::from_secs(15);
+/// While one was asked for this lately and is not there yet, a further press of the shutter is
+/// taken for the same one.
+const PRESS: Duration = Duration::from_secs(4);
+/// How often photos that found no room are tried again, and how many are kept in memory.
+const AGAIN: Duration = Duration::from_secs(3);
+const MOST_UNSAVED: usize = 16;
+/// How long a photo waits for its laser image.
+const LASER_WAIT: Duration = Duration::from_secs(3);
+
+pub type Opener = Arc<dyn Fn() -> Result<Arc<dyn Source>, String> + Send + Sync>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Link {
+    #[default]
+    Off,
+    Connecting,
+    On,
+}
+
+#[derive(Default)]
+pub struct State {
+    src: Option<Arc<dyn Source>>,
+    pub link: Link,
+    pub info: String,
+    pub error: String,
+    frame: Option<Arc<Vec<u8>>>,
+    seq: u64,
+    pub auto: bool,
+    pub light: i64,
+    pub book: String,                  // where captures go
+    pub pending: Option<Pending>, // the photo asked for
+    pub retake: String,               // the capture that the next photo replaces, whoever triggers it
+    pub before: String,               // the capture that new ones are put before; empty: at the end
+    calib: Option<Vec<u8>>,
+    last: (String, String),     // book and shot of the newest photo, for its laser image
+    pub unsaved: VecDeque<Unsaved>, // photos that found no room on the disk, the oldest first
+    by_hand: Option<Arc<Vec<u8>>>, // the view when a photo was asked for by hand
+    pub retry: Option<String>, // a blurred automatic capture to take again
+    pub retries: u32,
+    quitting: bool,
+}
+
+/// Where the next photo belongs, whatever book is open by the time it arrives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub book: String,
+    pub replace: String, // the capture it takes the place of, if any
+    pub asked: Instant,
+}
+
+/// A photo that is in memory only.
+pub struct Unsaved {
+    book: String,
+    replace: String,
+    before: String,
+    photo: Vec<u8>,
+    laser: Option<Vec<u8>>,
+    calib: Option<Vec<u8>>,
+}
+
+impl State {
+    /// Whether a photo is on its way. The scanner hands it over together with its laser image,
+    /// so once this ends the page may be turned.
+    pub fn taking(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PHOTO_WAIT)
+    }
+}
+impl Pending {
+    fn new(book: &str, replace: &str) -> Pending {
+        Pending { book: book.into(), replace: replace.into(), asked: Instant::now() }
+    }
+}
+
+pub struct Scanner {
+    pub state: Mutex<State>,
+    wake: Condvar, // a new frame, or the end of the connection
+    saving: Mutex<()>,
+    lib: Arc<Library>,
+    changes: Arc<Changes>,
+    open: Opener,
+}
+
+impl Scanner {
+    pub fn new(lib: Arc<Library>, open: Opener, changes: Arc<Changes>) -> Arc<Scanner> {
+        Arc::new(Scanner { state: Mutex::default(), wake: Condvar::new(), saving: Mutex::default(), lib, changes, open })
+    }
+
+    pub fn connect(self: &Arc<Self>) {
+        {
+            let mut s = lock(&self.state);
+            if s.link != Link::Off || s.quitting {
+                return;
+            }
+            s.link = Link::Connecting;
+            s.error.clear();
+        }
+        self.changes.bump();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let r = catch_unwind(AssertUnwindSafe(|| (me.open)())).unwrap_or_else(|_| Err("connecting failed".into()));
+            match r {
+                Err(e) => lock(&me.state).error = e,
+                Ok(src) => {
+                    let (light, quit) = {
+                        let mut s = lock(&me.state);
+                        (s.src, s.link) = (Some(src.clone()), Link::On);
+                        (s.light, s.quitting)
+                    };
+                    if quit {
+                        src.close();
+                    } else if light != 0 {
+                        let _ = src.light(light);
+                    }
+                    me.changes.bump();
+                    let mut turn = TurnDetector::default();
+                    while let Some(e) = src.events().next() {
+                        // One bad event must not end the connection.
+                        if catch_unwind(AssertUnwindSafe(|| me.handle(e, &*src, &mut turn))).is_err() {
+                            me.fail("internal error while receiving from the scanner".into());
+                        }
+                    }
+                }
+            }
+            let mut s = lock(&me.state);
+            (s.src, s.link, s.frame) = (None, Link::Off, None);
+            drop(s);
+            me.wake.notify_all();
+            me.changes.bump();
+        });
+    }
+
+    fn handle(self: &Arc<Self>, e: Event, src: &dyn Source, turn: &mut TurnDetector) {
+        match e {
+            Event::Preview(b) => {
+                let b = Arc::new(b);
+                let (auto, by_hand) = {
+                    let mut s = lock(&self.state);
+                    s.frame = Some(b.clone());
+                    s.seq += 1;
+                    (s.auto, s.by_hand.take())
+                };
+                self.wake.notify_all();
+                if let Some(view) = by_hand {
+                    turn.taken(&view);
+                }
+                if !auto {
+                    return;
+                }
+                let turned = turn.see(&b, Instant::now());
+                let go = {
+                    let mut s = lock(&self.state);
+                    if turned {
+                        (s.retry, s.retries) = (None, 0);
+                    }
+                    let again = s.retry.take_if(|_| turn.same_page());
+                    s.retries += again.is_some() as u32;
+                    let go = turned || again.is_some();
+                    if go {
+                        s.pending = Some(Pending::new(&s.book, &again.unwrap_or_default()));
+                    }
+                    go
+                };
+                if go {
+                    self.changes.bump();
+                    let _ = src.shoot();
+                }
+            }
+            Event::Photo(photo) => {
+                let (new, wait) = {
+                    let mut s = lock(&self.state);
+                    // A photo that never came must not have this one put in its place.
+                    let p = s.pending.take().filter(|p| p.asked.elapsed() < PHOTO_WAIT);
+                    let retake = std::mem::take(&mut s.retake);
+                    let (book, replace) = p.map_or_else(|| (s.book.clone(), retake), |p| (p.book, p.replace));
+                    let before = if book == s.book { s.before.clone() } else { String::new() };
+                    // With a calibration, this scanner sends a laser image after every photo.
+                    let wait = if s.calib.is_some() { LASER_WAIT } else { Duration::ZERO };
+                    s.last = Default::default();
+                    (Unsaved { book, replace, before, photo, laser: None, calib: None }, wait)
+                };
+                // Those before it have to go first.
+                let r = if lock(&self.state).unsaved.is_empty() { self.save(&new, wait) } else { Err(msg::UNSAVED.into()) };
+                match r {
+                    Ok(at) => lock(&self.state).last = at,
+                    Err(e) => self.set_aside(new, e),
+                }
+            }
+            Event::Laser(b) => {
+                let ((book, shot), calib) = {
+                    let s = lock(&self.state);
+                    (s.last.clone(), s.calib.clone())
+                };
+                if !shot.is_empty() {
+                    if let Err(e) = self.lib.add_laser(&book, &shot, &b, calib.as_deref()) {
+                        self.fail(e.msg);
+                    }
+                } else if let Some(u) = lock(&self.state).unsaved.back_mut().filter(|u| u.laser.is_none()) {
+                    (u.laser, u.calib) = (Some(b), calib);
+                }
+            }
+            Event::Status(b) => self.lib.log_device(&b),
+            Event::Calib(b) => lock(&self.state).calib = Some(b),
+            Event::Info(b) => {
+                lock(&self.state).info = String::from_utf8_lossy(&b).into_owned();
+                self.changes.bump();
+            }
+            Event::Error(b) => self.fail(String::from_utf8_lossy(&b).into_owned()),
+        }
+    }
+
+    /// Enters a photo into its book and returns where it is. If the book is gone, a new one starts.
+    fn save(&self, u: &Unsaved, wait: Duration) -> Result<(String, String), String> {
+        let mut book = u.book.clone();
+        if self.lib.snapshot(&book).is_err() {
+            let was = std::mem::take(&mut lock(&self.state).book);
+            if !was.is_empty() && was != book {
+                lock(&self.state).book = was; // only the one asked for is gone
+            }
+            book = self.new_book().map_err(|e| e.msg)?;
+        }
+        let place = if !u.replace.is_empty() { Place::Of(&u.replace) } else if !u.before.is_empty() { Place::Before(&u.before) } else { Place::End };
+        let new = self.lib.add(&book, &u.photo, place, true, wait).map_err(|e| e.msg)?;
+        if let Err(e) = new.saved {
+            // It is on disk, and the next start would enter it. Until then nobody would see more.
+            lock(&self.state).auto = false;
+            self.fail(e.msg);
+        }
+        Ok((book, new.id))
+    }
+
+    /// Keeps a photo in memory until there is room for it, and takes no more by itself.
+    fn set_aside(self: &Arc<Self>, u: Unsaved, why: String) {
+        let first = {
+            let mut s = lock(&self.state);
+            s.auto = false;
+            s.error = why;
+            if s.unsaved.len() < MOST_UNSAVED {
+                s.unsaved.push_back(u);
+            }
+            s.unsaved.len() == 1
+        };
+        self.changes.bump();
+        if first {
+            let me = self.clone();
+            std::thread::spawn(move || while !me.save_again() {
+                std::thread::sleep(AGAIN);
+            });
+        }
+    }
+
+    /// Tries the photos in memory once more. Returns whether all are saved or it is too late.
+    fn save_again(&self) -> bool {
+        let _one = lock(&self.saving);
+        loop {
+            // A laser image may still come for the last one.
+            let next = {
+                let mut s = lock(&self.state);
+                let Some(u) = s.unsaved.pop_front() else {
+                    return true;
+                };
+                s.error.clear();
+                u
+            };
+            let r = self.save(&next, Duration::ZERO);
+            match r {
+                Ok((book, shot)) => {
+                    if let Some(l) = &next.laser {
+                        let _ = self.lib.add_laser(&book, &shot, l, next.calib.as_deref());
+                    }
+                }
+                Err(why) => {
+                    let mut s = lock(&self.state);
+                    s.error = why;
+                    s.unsaved.push_front(next);
+                    return s.quitting;
+                }
+            }
+            self.changes.bump();
+        }
+    }
+
+    /// Lets go of a book that was thrown away.
+    pub fn forget(&self, book: &str) {
+        let mut s = lock(&self.state);
+        if s.book == book {
+            (s.book, s.auto, s.retake, s.before) = (String::new(), false, String::new(), String::new());
+            (s.retry, s.retries, s.pending) = (None, 0, None);
+        }
+    }
+
+    /// Starts a book for captures that have none yet.
+    pub fn new_book(&self) -> Result<String, Fail> {
+        let id = self.lib.create("")?.id;
+        let mut s = lock(&self.state);
+        if s.book.is_empty() {
+            s.book = id.clone();
+        }
+        Ok(id)
+    }
+
+    fn fail(&self, m: String) {
+        lock(&self.state).error = m;
+        self.changes.bump();
+    }
+
+    /// Sets the book that captures go to, whether page turns trigger them, and the capture that
+    /// the next one replaces, if any.
+    /// `before` names the one that new captures are put before; empty: they go to the end.
+    pub fn target(&self, book: &str, auto: bool, retake: &str, before: &str) {
+        let mut s = lock(&self.state);
+        (s.retake, s.before) = (retake.into(), before.into());
+        if s.book != book {
+            (s.retry, s.retries) = (None, 0); // it belongs to the other book
+        }
+        (s.book, s.auto) = (book.into(), auto);
+        drop(s);
+        self.changes.bump();
+    }
+
+    /// Ends the connection. Photos already taken are still stored before it goes.
+    pub fn disconnect(&self) {
+        let src = lock(&self.state).src.clone();
+        if let Some(s) = src {
+            s.close();
+        }
+    }
+
+    /// Disconnects for good and waits until the last photo is stored.
+    pub fn quit(&self) {
+        lock(&self.state).quitting = true;
+        self.disconnect();
+        let s = lock(&self.state);
+        drop(self.wake.wait_timeout_while(s, Duration::from_secs(10), |s| s.src.is_some()));
+        self.save_again();
+    }
+
+    pub fn shoot(&self, book: &str, replace: &str) -> Result<(), String> {
+        let src = {
+            let mut s = lock(&self.state);
+            if s.src.is_some() && s.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PRESS) {
+                return Ok(());
+            }
+            if s.book != book {
+                s.before.clear();
+            }
+            s.book = book.into();
+            s.pending = Some(Pending::new(book, replace));
+            s.error.clear();
+            (s.retry, s.retries) = (None, 0);
+            s.by_hand = s.frame.clone();
+            s.src.clone()
+        };
+        self.changes.bump();
+        src.ok_or(msg::NOT_CONNECTED)?.shoot()
+    }
+
+    /// Steps the brightness and remembers it for the next connection.
+    pub fn light(&self, step: i64) {
+        let (src, n) = {
+            let mut s = lock(&self.state);
+            s.light = step.clamp(-MAX_LIGHT, MAX_LIGHT);
+            (s.src.clone(), s.light)
+        };
+        if let Some(src) = src {
+            let _ = src.light(n);
+        }
+        self.changes.bump();
+    }
+
+    /// Hears about every finished capture. A blurred automatic one is taken again, as long as
+    /// the same page is still lying there.
+    pub fn processed(&self, book: &str, shot: &str, blurred: bool) {
+        let mut s = lock(&self.state);
+        if blurred && s.auto && s.retries < 2 && s.last == (book.into(), shot.into()) {
+            s.retry = Some(shot.into());
+        }
+    }
+
+    /// Waits for a preview frame other than number `seen`.
+    pub fn frame(&self, seen: u64, most: Duration) -> Option<(Arc<Vec<u8>>, u64)> {
+        let s = lock(&self.state);
+        let s = self.wake.wait_timeout_while(s, most, |s| s.seq == seen).unwrap_or_else(|e| e.into_inner()).0;
+        s.frame.clone().filter(|_| s.seq != seen).map(|f| (f, s.seq))
+    }
+
+    #[cfg(test)]
+    pub fn set_last(&self, book: &str, shot: &str) {
+        lock(&self.state).last = (book.into(), shot.into());
+    }
+}

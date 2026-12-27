@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flatspread</title>
+<link rel="stylesheet" href="app.css">
+<body>
+<svg hidden>
+  <symbol id="i-book" viewBox="0 0 20 20"><path d="M10 5C8 3.6 5.5 3.5 2.5 4v11.5c3-.5 5.5-.4 7.5 1 2-1.4 4.5-1.5 7.5-1V4c-3-.5-5.5-.4-7.5 1zm0 0v11.5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.5 1.5M13.8 13.8l1.5 1.5M15.3 4.7l-1.5 1.5M6.2 13.8l-1.5 1.5"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.5 16.5h15zM10 8.5v3.7M10 14.3v.2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
+  <symbol id="i-left" viewBox="0 0 20 20"><path d="m12 4-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 20 20"><path d="m8 4 6 6-6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 20 20"><path d="m5 8 5 5 5-5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><path d="M4.5 10h.1M10 10h.1M15.5 10h.1" stroke-width="2.8"/></symbol>
+  <symbol id="i-out" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="m5 5 10 10"/></symbol>
+  <symbol id="i-own" viewBox="0 0 20 20"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></symbol>
+</svg>
+<header>
+  <button id="booksBtn" aria-haspopup="dialog"><svg><use href="#i-book"/></svg><span>Books</span></button>
+  <input id="title" aria-label="Title of the book" placeholder="No book open" disabled autocomplete="off" spellcheck="false">
+  <span id="count" class="dim"></span>
+  <span class="grow"></span>
+  <button id="project" hidden>Projector</button>
+  <button id="importBtn">Import photos</button>
+  <input id="file" type="file" accept="image/*" multiple hidden>
+  <button id="gear" aria-label="Settings" aria-haspopup="true" aria-expanded="false" class="icon"><svg><use href="#i-gear"/></svg></button>
+  <button id="connect">Connect scanner</button>
+  <button id="export" aria-haspopup="dialog">Export</button>
+</header>
+<div id="dead" class="note" role="alert" hidden>Flatspread does not answer. What was scanned is safe. Please start it again.</div>
+<main>
+  <section id="scan" aria-label="Scan" hidden>
+    <div id="armed" role="alert" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="disarm">Cancel</button></div>
+    <div id="view">
+      <img id="preview" alt="Live picture from the scanner" hidden>
+      <div id="viewMsg"><p id="viewText"></p><p id="viewMore" class="small"></p><button id="viewGo" class="primary" hidden></button></div>
+      <div id="shot" aria-hidden="true" hidden></div>
+    </div>
+    <div class="row" id="controls">
+      <button id="shoot" class="primary" disabled><span id="shootName">Capture</span><kbd>Space</kbd></button>
+      <label class="switch"><input type="checkbox" role="switch" id="auto"><i></i><span>Capture after each page turn</span></label>
+      <span class="grow"></span>
+      <strong id="total" aria-live="polite"></strong>
+    </div>
+    <div class="row" id="target"><span id="targetMsg"></span><button id="freshBook">Start a new book</button></div>
+    <div class="row" id="more">
+      <span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><output id="light">0</output><button id="lit" class="icon" aria-label="Brighter">+</button>
+      <span class="grow"></span><button id="unplug">Disconnect</button>
+    </div>
+  </section>
+  <section id="pages" aria-label="Pages">
+    <div id="warn" role="status" hidden><svg><use href="#i-warn"/></svg><span id="warnMsg"></span><button id="warnGo">Check pages</button></div>
+    <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span id="lastNote" class="flag" role="status"></span><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><button id="lastPages" aria-label="Look at the last capture"></button></div>
+    <div class="row" id="tools">
+      <button id="optsBtn" aria-haspopup="true" aria-expanded="false"><span id="optsNow"></span><svg><use href="#i-down"/></svg></button>
+      <span class="grow"></span>
+      <label id="sizeBox" class="row"><span class="dim">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
+    </div>
+    <div id="scroll">
+      <div id="grid" role="listbox" aria-multiselectable="true" aria-label="Pages"></div>
+      <div id="empty" hidden></div>
+    </div>
+    <button id="pill" hidden></button>
+    <div id="picked" role="toolbar" aria-label="Selected pages" hidden>
+      <strong id="pickedN"></strong>
+      <button id="pExport" class="primary">Export</button><button id="pHide">Exclude</button><button id="pMove">Move…</button><button id="pDel">Remove</button>
+      <button id="pNone" class="icon" aria-label="Clear selection"><svg><use href="#i-close"/></svg></button>
+      <span id="pNote" class="small dim" hidden></span>
+    </div>
+  </section>
+</main>
+
+<div id="opts" class="pop" role="dialog" aria-label="Book settings" hidden>
+  <h2>Book settings</h2>
+  <h3>Colors</h3>
+  <div class="seg" data-key="color" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Natural</button></div>
+  <h3>Pages per photo</h3>
+  <div class="seg" data-key="pages" role="group" aria-label="Pages per photo"><button data-v="auto">Auto</button><button data-v="double">Two pages</button><button data-v="single">One page</button></div>
+  <h3>Corrections</h3>
+  <label class="check"><input type="checkbox" data-opt="flatten"><span>Flatten curved pages</span></label>
+  <label class="check"><input type="checkbox" data-opt="fingers"><span>Remove fingers and finger cots</span></label>
+  <label class="check"><input type="checkbox" data-opt="edges"><span>Clean the page edges</span></label>
+  <label class="check"><input type="checkbox" data-opt="specks"><span>Remove specks of dust</span></label>
+  <h3>Book</h3>
+  <label class="check"><input type="checkbox" data-opt="swapLR"><span>Read right to left (right page first)</span></label>
+  <div class="row"><span class="grow">Camera direction</span><button id="rot">Turn 90°</button></div>
+</div>
+<div id="prefs" class="pop" role="dialog" aria-label="Settings" hidden>
+  <label class="row"><span class="grow">Language</span><select id="lang"></select></label>
+  <label class="switch"><input type="checkbox" role="switch" id="sound"><i></i><span>Sounds while scanning</span></label>
+</div>
+
+<dialog id="books" aria-labelledby="booksName">
+  <div class="row"><h2 id="booksName" class="grow">Books</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <form id="newBook"><input id="newTitle" placeholder="Title of the new book" aria-label="Title of the new book" autocomplete="off"><button class="primary">Create</button></form>
+  <ul id="bookList"></ul>
+</dialog>
+<dialog id="mover" aria-labelledby="moverName">
+  <div class="row"><h2 id="moverName" class="grow">Move pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <form id="moveHere" class="row"><label class="row grow"><span>Within this book, after page</span><input id="moveAfter" type="number" min="0" inputmode="numeric"></label><button class="primary">Move</button></form>
+  <h3>To another book</h3>
+  <form id="moveNew"><input id="moveTitle" placeholder="Title of the new book" aria-label="Title of the new book" autocomplete="off"><button>Move to a new book</button></form>
+  <ul id="moveList"></ul>
+</dialog>
+<dialog id="exporter" aria-labelledby="exportName">
+  <div class="row"><h2 id="exportName" class="grow">Export</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <form id="exportForm">
+    <fieldset id="exWhich"><legend>Pages</legend>
+      <label class="check"><input type="radio" name="which" value="all"><span id="exAll"></span></label>
+      <label class="check"><input type="radio" name="which" value="picked"><span id="exPicked"></span></label>
+    </fieldset>
+    <fieldset><legend>File</legend>
+      <label class="check"><input type="radio" name="file" value="full" checked><span>PDF, full quality</span></label>
+      <label class="check"><input type="radio" name="file" value="small"><span>PDF, small, for sending</span></label>
+      <label class="check"><input type="radio" name="file" value="pictures"><span>JPEG pictures, one for each page</span></label>
+      <label class="row"><span>Name</span><input id="exName" name="name" class="grow" autocomplete="off" spellcheck="false"></label>
+    </fieldset>
+    <div id="exNote" class="note row" hidden><span id="exWarn" class="grow"></span><button type="button" id="exCheck">Check pages</button></div>
+    <p id="exWrong" class="note" role="alert" hidden></p>
+    <div class="row end"><button class="primary" id="exGo">Export</button></div>
+  </form>
+  <div id="exBusy" hidden><p id="exWhat"></p><progress id="exBar"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
+  <div id="exDone" hidden>
+    <p id="exFile"></p><p id="exFacts" class="dim"></p><p id="exBad" class="note" hidden></p>
+    <div class="row end"><button id="exShow"></button><button id="exOpen" class="primary">Open</button></div>
+  </div>
+</dialog>
+
+<dialog id="viewer" aria-label="Page">
+  <div class="bar">
+    <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><strong id="vPos" aria-live="polite"></strong><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
+    <span id="vState" class="flag" role="status"></span>
+    <span class="grow"></span>
+    <button id="vFlag" hidden>Next to check<kbd>N</kbd></button>
+    <button id="vCompare" aria-pressed="false">Compare with photo<kbd>C</kbd></button>
+    <button id="vOut" class="icon" aria-label="Smaller">−</button><button id="vFit" aria-label="Fit to window">Fit</button><button id="vIn" class="icon" aria-label="Larger">+</button>
+    <button id="vClose">Close<kbd>Esc</kbd></button>
+  </div>
+  <div id="vWrap" tabindex="0" role="group" aria-label="Pages"><div id="vMove"></div></div>
+  <div id="vCaps"></div>
+  <div class="bar" id="vBoth">
+    <span class="dim" id="vScope"></span>
+    <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Natural</button></div>
+    <button id="vRot">Turn 90°</button>
+    <button id="vOwn" hidden>Use book settings</button>
+    <span class="grow"></span>
+    <button id="vUp">Move earlier</button><button id="vDown">Move later</button>
+    <button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button>
+  </div>
+</dialog>
+
+<div id="stage" hidden>
+  <div id="sMove"><img id="sImg" alt="Projected picture" draggable="false"><svg id="sInk" preserveAspectRatio="none"></svg></div>
+  <div id="sHold" hidden>Frozen</div>
+  <div id="sBar" class="bar" role="toolbar" aria-label="Projector">
+    <button id="sRot">Turn<kbd>R</kbd></button>
+    <button id="sOut" class="icon" aria-label="Smaller">−</button><button id="sZoom" aria-label="Fit to window">100%</button><button id="sIn" class="icon" aria-label="Larger">+</button>
+    <button id="sFreeze" aria-pressed="false">Freeze<kbd>Space</kbd></button>
+    <button id="sPen" aria-pressed="false">Pen<kbd>P</kbd></button>
+    <span id="sInks" class="row" hidden><button data-ink="#e5281f" aria-label="Red"></button><button data-ink="#1667e0" aria-label="Blue"></button><button data-ink="#ffd400" aria-label="Yellow"></button><button id="sUndo">Undo</button><button id="sClear">Clear all</button></span>
+    <span class="grow"></span>
+    <button id="sShoot">Capture into book</button><button id="sFull">Full screen<kbd>F</kbd></button><button id="sClose">End projection</button>
+  </div>
+</div>
+<div id="toast" role="status" hidden><span id="toastMsg"></span><button id="undo" hidden>Undo</button></div>
+<script src="lang.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

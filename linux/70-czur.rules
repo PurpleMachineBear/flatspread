@@ -1,0 +1,2 @@
+# Lets the logged-in desktop user talk to the CZUR scanner without root.
+SUBSYSTEM=="usb", ATTR{idVendor}=="04fc", ATTR{idProduct}=="6333", TAG+="uaccess"
