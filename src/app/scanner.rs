@@ -41,6 +41,7 @@ pub struct State {
     seq: u64,
     pub auto: bool,
     pub light: i64,
+    pub level: Option<[u8; 2]>, // exposure and gain as the scanner tells them
     pub book: String,                  // where captures go
     pub pending: Option<Pending>, // the photo asked for
     pub retake: String,               // the capture that the next photo replaces, whoever triggers it
@@ -136,7 +137,7 @@ impl Scanner {
                 }
             }
             let mut s = lock(&me.state);
-            (s.src, s.link, s.frame) = (None, Link::Off, None);
+            (s.src, s.link, s.frame, s.level) = (None, Link::Off, None, None);
             drop(s);
             me.wake.notify_all();
             me.changes.bump();
@@ -213,6 +214,12 @@ impl Scanner {
                 }
             }
             Event::Status(b) => self.lib.log_device(&b),
+            Event::Level(b) => {
+                let Ok(l) = <[u8; 2]>::try_from(b) else { return };
+                self.lib.log_device(format!("exposure {} gain {}", l[0], l[1]).as_bytes());
+                lock(&self.state).level = Some(l);
+                self.changes.bump();
+            }
             Event::Calib(b) => lock(&self.state).calib = Some(b),
             Event::Info(b) => {
                 lock(&self.state).info = String::from_utf8_lossy(&b).into_owned();

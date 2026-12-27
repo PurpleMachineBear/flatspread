@@ -13,16 +13,19 @@ How the scanner talks over USB, worked out so that other software can use it.
 | 0x0a | 7a 10 a9 00 a7 | take photo |
 | 0x0b | GET 256 bytes | pending sizes: photo u32le, laser u32le |
 | 0x0d | 7a 20 a9 00 a7 (ok), 7a 30 a9 00 a7 (resend) | acknowledge the pair |
+| 0x0f | 7a 10 99 MODE a7 | who sets the exposure: 02 by hand, 00 the scanner; goes before the value |
 | 0x0f | 7a 30 b9 LO HI a7 | manual exposure, u16le, usually 2000 |
 | 0x12 | 7a 90 MODE 00 a7 | image quality mode |
 | 0x14 | 7a 10 9e 01 a7, 256 bytes | enable the button and pedal |
 | 0x17 | 7a 21 I WH WL HH HL a7 | photo resolution |
 | 0x18 | 00 10 (length), 00 20 (data), 4096 bytes | laser calibration, 41508 bytes |
+| 0x1a | GET 256 bytes | byte 5: exposure now, byte 6: gain now |
 | 0x1d | 7a 10, 64 bytes | firmware version |
 
-Not verified yet: the effect of the exposure command. The scanner takes it, as the echo in 0x03
-shows. The + and - keys have not been seen in 0x03. Every change of it, and unknown packets of the
-control endpoint, are written to `device.log` in the library.
+Not verified yet: the effect of the exposure commands, and what 0x1a says. The scanner takes the
+value, as the echo in 0x03 shows. The + and - keys have not been seen in 0x03. Every change of 0x03
+and of the two bytes in 0x1a, and unknown packets of the control endpoint, are written to
+`device.log` in the library.
 
 On macOS only root may take a UVC device away from the system driver. If CZUR's own software is
 installed, its background program `com.czur.device.helper` holds the scanner all the time, even

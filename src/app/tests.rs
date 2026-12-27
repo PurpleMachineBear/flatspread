@@ -330,10 +330,24 @@ fn laser_image_joins_its_photo() {
     assert_eq!((b.shots[0].laser, b.shots[0].rev), (true, 0));
     assert!(c.dir.0.join(&id).join("raw").join(format!("{}.laser.jpg", b.shots[0].id)).exists());
     assert_eq!(fs::read(c.dir.0.join(&id).join("laser-calibration.bin")).unwrap(), b"calibration");
+    // What the scanner tells of its exposure is shown and written down, while it is connected.
+    let level = |want: Json| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while c.get("/api/state").json().get("scanner").and_then(|s| s.get("level")) != Some(&want) {
+            assert!(Instant::now() < end, "never {want:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    level(Json::Null);
+    f.q.push(Event::Level(vec![33, 4]));
+    f.q.push(Event::Level(vec![1])); // nonsense
+    level(obj([("exposure", 33i64.into()), ("gain", 4i64.into())]));
+    assert!(fs::read_to_string(c.dir.0.join("device.log")).unwrap().trim_end().ends_with("exposure 33 gain 4"));
     // The brightness stays within its range, and is there again with the next connection.
     c.post("scanner/light", b"{\"light\":-2}");
     c.post("scanner/light", b"{\"light\":99}");
     c.post("scanner/disconnect", b"{}");
+    level(Json::Null);
     let end = Instant::now() + Duration::from_secs(5);
     while f.lit.lock().unwrap()[..] != [-2, 5, 5] {
         assert!(Instant::now() < end, "{:?}", f.lit.lock().unwrap());

@@ -60,7 +60,8 @@ impl Source for Sim {
         self.shoot.store(true, SeqCst);
         Ok(())
     }
-    fn light(&self, _: i64) -> Result<(), String> {
+    fn light(&self, step: i64) -> Result<(), String> {
+        self.q.push(Event::Level(vec![(40 + 4 * step) as u8, 2]));
         Ok(())
     }
     fn close(&self) {

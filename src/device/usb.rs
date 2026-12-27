@@ -271,14 +271,13 @@ unsafe fn endpoints(s: &Setting) -> &[Endpoint] {
     if s.endpoints == 0 { &[] } else { std::slice::from_raw_parts(s.endpoint, s.endpoints as usize) }
 }
 
-/// What the keys on the scanner say. It shows 7a 60 while the shutter key is down; what the other
-/// keys show is not known, so every change is handed on to be written down.
+/// Something that is read from the scanner again and again, for its changes.
 #[derive(Default)]
-struct Keys {
+struct Watch {
     last: Vec<u8>,
     failed: u8,
 }
-impl Keys {
+impl Watch {
     /// A scanner that does not answer is left alone.
     fn silent(&self) -> bool {
         self.failed >= 5
@@ -291,7 +290,7 @@ impl Keys {
         self.failed = 0;
         (now != self.last).then(|| {
             self.last.clone_from(&now);
-            [b"keys ", &now[..]].concat()
+            now
         })
     }
 }
@@ -501,11 +500,14 @@ impl Device {
     /// Carries out requests, one at a time, until asked to stop.
     fn controls(&self) {
         self.setup();
-        let mut keys = Keys::default();
+        // The keys show 7a 60 while the shutter key is down; what the other keys show is not known,
+        // so every change is handed on to be written down.
+        let (mut keys, mut level) = (Watch::default(), Watch::default());
+        let (mut look, mut manual) = (Instant::now(), false);
         loop {
             let mut w = lock(&self.s.want);
             while !w.stop && !w.shoot && w.light.is_none() {
-                if keys.silent() {
+                if keys.silent() && level.silent() {
                     w = self.s.wake.wait(w).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
@@ -516,19 +518,32 @@ impl Device {
                 drop(w);
                 // Not while a photo is on its way.
                 if !self.s.expecting() {
-                    if let Some(b) = keys.changed(self.get(0x03, 8)) {
-                        self.s.q.push(Event::Status(b));
+                    if let Some(b) = (!keys.silent()).then(|| keys.changed(self.get(0x03, 8))).flatten() {
+                        self.s.q.push(Event::Status([b"keys ", &b[..]].concat()));
+                    }
+                    if !level.silent() && look.elapsed() >= LOOK {
+                        look = Instant::now();
+                        if let Some(b) = level.changed(self.get(0x1a, 256).and_then(|b| level_of(&b))) {
+                            self.s.q.push(Event::Level(b));
+                        }
                     }
                 }
                 w = lock(&self.s.want);
             }
             if w.stop {
+                drop(w);
+                if manual {
+                    let _ = self.set(0x0f, &by_hand(false)); // for whoever uses the scanner next
+                }
                 return;
             }
             let (light, shoot) = (w.light.take(), std::mem::take(&mut w.shoot));
             drop(w);
-            if let Some(Err(e)) = light.map(|n| self.set(0x0f, &light_frame(n))) {
-                self.s.q.push(Event::error(e));
+            if let Some(step) = light {
+                manual = step != 0;
+                if let Err(e) = light_frames(step).iter().try_for_each(|b| self.set(0x0f, b)) {
+                    self.s.q.push(Event::error(e));
+                }
             }
             if shoot {
                 *lock(&self.s.due) = Some(Instant::now());
@@ -617,12 +632,24 @@ fn frame(n: usize, b: &[u8]) -> Vec<u8> {
     o
 }
 
-/// Sets the exposure as the vendor's slider does: 2000 is its default and smaller values lie
-/// toward the bright end.
-fn light_frame(step: i64) -> [u8; 6] {
-    let v = (2000 - 350 * step.clamp(-MAX_LIGHT, MAX_LIGHT)) as u16;
-    [0x7a, 0x30, 0xb9, v as u8, (v >> 8) as u8, 0xa7]
+/// Whether the exposure is set by hand; else the scanner has its own way.
+fn by_hand(on: bool) -> [u8; 5] {
+    [0x7a, 0x10, 0x99, if on { 2 } else { 0 }, 0xa7]
 }
+
+/// Sets the exposure: 2000 is the usual value, and smaller ones lie toward the bright end. A value
+/// is meant for exposure by hand, so that is switched on first, and off again at 0.
+fn light_frames(step: i64) -> [Vec<u8>; 2] {
+    let v = (2000 - 350 * step.clamp(-MAX_LIGHT, MAX_LIGHT)) as u16;
+    let value = vec![0x7a, 0x30, 0xb9, v as u8, (v >> 8) as u8, 0xa7];
+    if step == 0 { [value, by_hand(false).into()] } else { [by_hand(true).into(), value] }
+}
+
+/// How the scanner exposes now: exposure and gain, in units of its own.
+fn level_of(b: &[u8]) -> Result<Vec<u8>, String> {
+    b.get(5..7).map(|b| b.to_vec()).ok_or_else(|| "no level".into())
+}
+const LOOK: Duration = Duration::from_secs(1);
 
 struct Usb(Arc<Shared>);
 
@@ -657,9 +684,15 @@ impl Source for Usb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// By hand first and then the value; at 0 the scanner gets its own way back.
     #[test]
-    fn default_light_is_what_the_vendor_sends() {
-        assert_eq!(light_frame(0), [0x7a, 0x30, 0xb9, 0xd0, 0x07, 0xa7]);
+    fn exposure_is_switched_before_it_is_set() {
+        let (on, off) = ([0x7a, 0x10, 0x99, 2, 0xa7], [0x7a, 0x10, 0x99, 0, 0xa7]);
+        assert_eq!(light_frames(1), [on.to_vec(), vec![0x7a, 0x30, 0xb9, 0x72, 0x06, 0xa7]]);
+        assert_eq!(light_frames(-1)[0], on);
+        assert_eq!(light_frames(0), [vec![0x7a, 0x30, 0xb9, 0xd0, 0x07, 0xa7], off.to_vec()]);
+        assert_eq!(level_of(&[0, 0, 0, 0, 0, 33, 4, 9]), Ok(vec![33, 4]));
+        assert!(level_of(&[0; 6]).is_err());
     }
 
     fn shared() -> Arc<Shared> {
@@ -700,7 +733,7 @@ mod tests {
 
     #[test]
     fn light_stays_within_its_range() {
-        let level = |n| i64::from(u16::from_le_bytes([light_frame(n)[3], light_frame(n)[4]]));
+        let level = |n: i64| { let f = light_frames(n); let v = &f[(n != 0) as usize]; i64::from(u16::from_le_bytes([v[3], v[4]])) };
         assert!(level(1) < level(0) && level(0) < level(-1));
         assert_eq!((level(99), level(-99)), (level(MAX_LIGHT), level(-MAX_LIGHT)));
         assert!(level(MAX_LIGHT) > 0);
@@ -726,10 +759,10 @@ mod tests {
     }
 
     #[test]
-    fn key_changes_are_told_once() {
-        let mut k = Keys::default();
+    fn changes_are_told_once() {
+        let mut k = Watch::default();
         let mut see = |b: &[u8]| k.changed(Ok(b.to_vec()));
-        assert_eq!(see(&[0; 8]), Some(b"keys \0\0\0\0\0\0\0\0".to_vec()));
+        assert_eq!(see(&[0; 8]), Some(vec![0; 8]));
         assert_eq!(see(&[0; 8]), None);
         assert!(see(&[0x7a, 0x60, 0, 0, 0, 0, 0, 0]).is_some() && see(&[0; 8]).is_some());
         (0..4).for_each(|_| assert!(k.changed(Err(String::new())).is_none() && !k.silent()));

@@ -20,6 +20,7 @@ pub enum Event {
     Info(Vec<u8>),    // text, e.g. firmware version
     Error(Vec<u8>),   // text
     Status(Vec<u8>),  // raw packet from the control interrupt endpoint, e.g. a button
+    Level(Vec<u8>),   // exposure and gain, one byte each, when they change
 }
 
 impl Event {
@@ -35,6 +36,7 @@ impl Event {
             Event::Info(b) => (b'I', b),
             Event::Error(b) => (b'E', b),
             Event::Status(b) => (b'B', b),
+            Event::Level(b) => (b'X', b),
         }
     }
     fn from(kind: u8, b: Vec<u8>) -> Option<Event> {
@@ -46,6 +48,7 @@ impl Event {
             b'I' => Event::Info(b),
             b'E' => Event::Error(b),
             b'B' => Event::Status(b),
+            b'X' => Event::Level(b),
             _ => return None,
         })
     }

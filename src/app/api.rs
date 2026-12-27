@@ -235,7 +235,7 @@ impl App {
                 Link::Connecting => "connecting",
                 Link::On => "on",
             };
-            obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into())])
+            obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("level", s.level.map_or(Json::Null, |[e, g]| obj([("exposure", (e as i64).into()), ("gain", (g as i64).into())]))), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into())])
         };
         let books = self.lib.list().into_iter().map(|b| {
             let cover = b.cover.map_or(String::new(), |c| format!("{}/{}/{}/{}", c.book, c.shot, c.rev, c.page));

@@ -526,6 +526,7 @@ function scanPane(on, was) {
   $('target').hidden = !b; $('target').classList.toggle('ask', asked); $('freshBook').hidden = !list.length;
   $('targetMsg').textContent = !b ? '' : other ? t('New pages go to “{book}”.', { book: other.title }) : asked ? t('New pages are added to “{book}”, which has {n} already.', { book: b.title, n: count(total) }) : t('New pages go to “{book}”.', { book: b.title });
   $('light').textContent = c.light > 0 ? '+' + c.light : String(c.light).replace('-', '−');
+  $('more').title = c.level ? t('The scanner reports: exposure {exposure}, gain {gain}', c.level) : '';
   $('dim').disabled = !on || c.light <= -5; $('lit').disabled = !on || c.light >= 5;
   $('unplug').textContent = t(on ? 'Disconnect' : 'Close'); $('unplug').disabled = c.status === 'connecting';
 }
