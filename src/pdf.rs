@@ -105,17 +105,18 @@ impl<W: Write> Writer<W> {
         Ok(f)
     }
 
-    pub fn add(&mut self, (w, h): (usize, usize), dpi: f64, im: Image, text: &[Line], sheet: Option<Sheet>) -> io::Result<()> {
-        let head = format!("/Type/XObject/Subtype/Image/Width {w}/Height {h}");
+    /// The image may have fewer pixels than the page, which `text` counts by.
+    pub fn add(&mut self, (w, h): (usize, usize), dpi: f64, (im, (iw, ih)): (Image, (usize, usize)), text: &[Line], sheet: Option<Sheet>) -> io::Result<()> {
+        let head = format!("/Type/XObject/Subtype/Image/Width {iw}/Height {ih}");
         let im = match im {
             Image::Color(j) => self.obj(&format!("{head}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode"), Some(j))?,
             Image::Gray(j) => self.obj(&format!("{head}/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode"), Some(j))?,
             Image::Bits(b) => {
-                if b.len() != w.div_ceil(8) * h {
+                if b.len() != iw.div_ceil(8) * ih {
                     return Err(io::Error::other("damaged black and white page"));
                 }
-                let parms = format!("/DecodeParms<</K -1/Columns {w}/Rows {h}>>");
-                self.obj(&format!("{head}/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode{parms}"), Some(&crate::fax::encode(b, w)))?
+                let parms = format!("/DecodeParms<</K -1/Columns {iw}/Rows {ih}>>");
+                self.obj(&format!("{head}/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode{parms}"), Some(&crate::fax::encode(b, iw)))?
             }
         };
         let (w, h) = (w as f64 * 72.0 / dpi, h as f64 * 72.0 / dpi);
@@ -134,8 +135,11 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> io::Result<W> {
-        self.body(1, "/Type/Catalog/Pages 2 0 R", None)?;
+    /// `title` is what programs show for the file.
+    pub fn finish(mut self, title: &str) -> io::Result<W> {
+        let title: String = title.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        let about = self.obj(&format!("/Title<FEFF{title}>/Producer(Flatspread)"), None)?;
+        self.body(1, "/Type/Catalog/Pages 2 0 R/ViewerPreferences<</DisplayDocTitle true>>", None)?;
         let kids: String = self.kids.iter().map(|id| format!("{id} 0 R ")).collect();
         self.body(2, &format!("/Type/Pages/Count {}/Kids[{kids}]", self.kids.len()), None)?;
         let x = self.n;
@@ -143,7 +147,7 @@ impl<W: Write> Writer<W> {
         for o in &self.off[1..] {
             t += &format!("{o:010} 00000 n \n");
         }
-        t += &format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{x}\n%%EOF\n", self.off.len());
+        t += &format!("trailer\n<</Size {}/Root 1 0 R/Info {about} 0 R>>\nstartxref\n{x}\n%%EOF\n", self.off.len());
         self.put(t.as_bytes())?;
         self.w.flush()?;
         Ok(self.w)
@@ -244,9 +248,9 @@ mod tests {
     #[test]
     fn a_smaller_page_lies_where_it_should() {
         let mut w = Writer::new(Vec::new()).unwrap();
-        w.add((100, 200), 72.0, Image::Gray(b"x"), &[], Some(Sheet { w: 110.0, h: 204.0, left: 1.0 })).unwrap();
-        w.add((100, 200), 72.0, Image::Gray(b"x"), &[], Some(Sheet { w: 90.0, h: 204.0, left: 0.5 })).unwrap();
-        let s = String::from_utf8_lossy(&w.finish().unwrap()).into_owned();
+        w.add((100, 200), 72.0, (Image::Gray(b"x"), (100, 200)), &[], Some(Sheet { w: 110.0, h: 204.0, left: 1.0 })).unwrap();
+        w.add((100, 200), 72.0, (Image::Gray(b"x"), (100, 200)), &[], Some(Sheet { w: 90.0, h: 204.0, left: 0.5 })).unwrap();
+        let s = String::from_utf8_lossy(&w.finish("書").unwrap()).into_owned();
         assert!(s.contains("MediaBox[0 0 110.000 204.000]") && s.contains("1 0 0 1 10.000 2.000 cm\nq 100.000 0 0 200.000"), "{s}");
         assert!(s.contains("MediaBox[0 0 100.000 204.000]") && s.contains("1 0 0 1 0.000 2.000 cm"), "never cut: {s}");
     }
@@ -256,10 +260,10 @@ mod tests {
     fn every_object_is_where_the_table_says() {
         let l = Line { text: "x".into(), cut: vec![1.0, 9.0], x: 0.0, y: 1.0, dx: 1.0, dy: 0.0, high: 2.0 };
         let mut w = Writer::new(Vec::new()).unwrap();
-        w.add((16, 3), 72.0, Image::Bits(&[0xff; 6]), &[l], None).unwrap();
-        w.add((40, 50), 72.0, Image::Color(b"colour"), &[], None).unwrap();
-        w.add((60, 70), 144.0, Image::Gray(b"gray"), &[], None).unwrap();
-        let b = w.finish().unwrap();
+        w.add((16, 3), 72.0, (Image::Bits(&[0xff; 6]), (16, 3)), &[l], None).unwrap();
+        w.add((40, 50), 72.0, (Image::Color(b"colour"), (40, 50)), &[], None).unwrap();
+        w.add((60, 70), 144.0, (Image::Gray(b"gray"), (60, 70)), &[], None).unwrap();
+        let b = w.finish("").unwrap();
         let s: Vec<char> = b.iter().map(|&b| b as char).collect();
         let from = |at: usize, end: &str| s[at..].iter().collect::<String>().split(end).next().unwrap().to_string();
         let last = |t: &str| (0..s.len()).rfind(|&i| b[i..].starts_with(t.as_bytes())).unwrap();

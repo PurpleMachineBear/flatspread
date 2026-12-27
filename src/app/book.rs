@@ -49,6 +49,7 @@ pub struct Shot {
     pub engine: i64,
     pub mode: String, // colour mode the pages were made with
     pub under: Vec<String>, // captures this one took the place of, the latest first
+    pub out: Vec<String>, // where its pages left out of exports lie, whatever pages there are now
     pub extra: Extra,
 }
 
@@ -182,7 +183,7 @@ impl PageInfo {
 impl Shot {
     /// A capture that waits to be processed.
     pub fn new(id: String, added: String, dpi: f64, laser: bool) -> Shot {
-        Shot { id, added, status: Status::Queued, error: String::new(), pages: Vec::new(), over: None, more: Vec::new(), rev: 0, made: -1, ms: 0, dpi, laser, engine: 0, mode: String::new(), under: Vec::new(), extra: Vec::new() }
+        Shot { id, added, status: Status::Queued, error: String::new(), pages: Vec::new(), over: None, more: Vec::new(), rev: 0, made: -1, ms: 0, dpi, laser, engine: 0, mode: String::new(), under: Vec::new(), out: Vec::new(), extra: Vec::new() }
     }
     fn read(j: Json) -> Option<Shot> {
         let mut f = Fields::new(j);
@@ -209,7 +210,8 @@ impl Shot {
             laser: f.bool("laser"),
             engine: f.int("engine"),
             mode: f.str("mode"),
-            under: f.arr("under").iter().filter_map(|j| j.as_str().map(String::from)).collect(),
+            under: strings(f.arr("under")),
+            out: strings(f.arr("out")),
             extra: Vec::new(),
         };
         crate::sys::parse_time(&s.added)?;
@@ -245,12 +247,24 @@ impl Shot {
         if !self.under.is_empty() {
             known.push(("under", Json::Arr(self.under.iter().map(|s| s.as_str().into()).collect())));
         }
+        if !self.out.is_empty() {
+            known.push(("out", Json::Arr(self.out.iter().map(|s| s.as_str().into()).collect())));
+        }
         object(known, &self.extra)
     }
     /// The colour mode page i was made with.
     pub fn mode_of(&self, i: usize) -> ColorMode {
         let own = self.pages.get(i).map_or("", |p| p.mode.as_str());
         color_of(if own.is_empty() { &self.mode } else { own }).unwrap_or(ColorMode::Clean)
+    }
+    /// Notes which pages are left out of exports, so that it holds for pages made anew as well.
+    pub fn note(&mut self, rotate: i64) {
+        self.out = self.pages.iter().filter(|p| p.hidden).map(|p| lying(&p.side, rotate).to_string()).collect();
+    }
+    /// Whether the page at this side is left out. One page over the whole photo is so if both are.
+    pub fn leaves_out(&self, side: &str, rotate: i64) -> bool {
+        let is = |s: &str| self.out.iter().any(|o| o == s);
+        is("S") || if side == "S" { is("L") && is("R") } else { is(lying(side, rotate)) }
     }
     /// Asks for the pages to be made again.
     pub fn redo(&mut self) {
@@ -263,6 +277,19 @@ impl Shot {
         self.status = if self.made >= 0 && !self.pages.is_empty() { Status::Done } else { Status::Error };
         (self.error, self.engine) = (why, engine);
     }
+}
+
+/// Which page this was before the photo was turned upside down.
+fn lying(side: &str, rotate: i64) -> &str {
+    match side {
+        "L" if rotate >= 180 => "R",
+        "R" if rotate >= 180 => "L",
+        s => s,
+    }
+}
+
+fn strings(v: Vec<Json>) -> Vec<String> {
+    v.iter().filter_map(|j| j.as_str().map(String::from)).collect()
 }
 
 impl Removed {
@@ -282,8 +309,11 @@ impl Book {
             return None;
         }
         let (options, more) = read_options(f.take("options").unwrap_or(Json::Null))?;
-        let k = Book { id: f.str("id"), title: f.str("title"), created: f.str("created"), options, more, shots: f.arr("shots").into_iter().map(Shot::read).collect::<Option<_>>()?, removed: f.arr("removed").into_iter().filter_map(Removed::read).collect(), extra: Vec::new() };
+        let mut k = Book { id: f.str("id"), title: f.str("title"), created: f.str("created"), options, more, shots: f.arr("shots").into_iter().map(Shot::read).collect::<Option<_>>()?, removed: f.arr("removed").into_iter().filter_map(Removed::read).collect(), extra: Vec::new() };
         crate::sys::parse_time(&k.created)?;
+        for s in k.shots.iter_mut().chain(k.removed.iter_mut().map(|r| &mut r.shot)).filter(|s| s.out.is_empty()) {
+            s.note(s.over.as_ref().unwrap_or(&k.options).rotate); // earlier versions kept it with the pages only
+        }
         f.done().map(|extra| Book { extra, ..k })
     }
     /// Whatever can still be read of a damaged file.
@@ -326,9 +356,38 @@ impl Book {
     pub fn now(&self, shot: &str) -> Option<usize> {
         self.find(shot).or_else(|| self.shots.iter().position(|s| s.under.iter().any(|u| u == shot)))
     }
-    /// Where a capture taken out belongs now: between its neighbours, if one is still there.
-    pub fn place(&self, r: &Removed) -> usize {
-        self.find(&r.before).or_else(|| self.find(&r.after).map(|i| i + 1)).unwrap_or(r.at.min(self.shots.len()))
+    /// Takes out the capture at place `i`, and remembers its neighbours.
+    pub fn take_out(&mut self, i: usize) {
+        let id = |k: Option<usize>| k.and_then(|k| self.shots.get(k)).map_or(String::new(), |s| s.id.clone());
+        let (after, before) = (id(i.checked_sub(1)), id(Some(i + 1)));
+        let shot = self.shots.remove(i);
+        self.removed.push(Removed { at: i, after, before, shot });
+    }
+    /// Puts capture `k` of those taken out back to where it was, and returns the place.
+    pub fn put_back(&mut self, k: usize) -> usize {
+        // The whole order, with those taken out in it. The latest goes first: the neighbours noted
+        // for it are in the book, and those noted for the ones before may be among those after.
+        let mut all: Vec<(Option<usize>, &Shot)> = self.shots.iter().map(|s| (None, s)).collect();
+        for (n, r) in self.removed.iter().enumerate().rev() {
+            let find = |id: &str| all.iter().position(|a| a.1.id == id).or_else(|| all.iter().position(|a| a.1.under.iter().any(|u| u == id)));
+            let i = find(&r.before).or_else(|| find(&r.after).map(|i| i + 1)).unwrap_or(r.at.min(all.len()));
+            all.insert(i, (Some(n), &r.shot));
+        }
+        let at = all.iter().take_while(|a| a.0 != Some(k)).filter(|a| a.0.is_none()).count();
+        // From now on this one is a neighbour, too.
+        let mut near = Vec::new();
+        for (i, (n, _)) in all.iter().enumerate() {
+            let Some(n) = n.filter(|&n| n != k) else { continue };
+            let there = |a: &&(Option<usize>, &Shot)| a.0.is_none_or(|m| m == k || m > n);
+            let id = |a: Option<&(Option<usize>, &Shot)>| a.map_or(String::new(), |a| a.1.id.clone());
+            near.push((n, id(all[..i].iter().rev().find(there)), id(all[i + 1..].iter().find(there))));
+        }
+        for (n, after, before) in near {
+            (self.removed[n].after, self.removed[n].before) = (after, before);
+        }
+        let shot = self.removed.remove(k).shot;
+        self.shots.insert(at, shot);
+        at
     }
     pub fn shot(&mut self, shot: &str) -> Option<&mut Shot> {
         self.shots.iter_mut().find(|s| s.id == shot)

@@ -154,11 +154,15 @@ impl App {
             }
             ("POST", ["books", b, "transfer"]) => {
                 let mut f = fields()?;
-                let (shots, to, title, at) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), f.arr("at"));
+                let (shots, to, title, at) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), f.take("at"));
                 whole(f)?;
-                let at = at.into_iter().map(|j| if let Json::Num(n) = j { n.parse().ok() } else { None }).collect::<Option<Vec<usize>>>();
+                let at = match at {
+                    None => Some(Vec::new()),
+                    Some(Json::Obj(v)) => v.into_iter().map(|(id, n)| if let Json::Num(n) = n { Some((id, n.parse().ok()?)) } else { None }).collect(),
+                    _ => None,
+                };
                 let (to, at) = self.lib.transfer(b, &shots, &to, &title, &at.ok_or_else(|| Fail::bad("invalid request"))?)?;
-                Ok(obj([("id", to.into()), ("at", Json::Arr(at.into_iter().map(Json::from).collect()))]))
+                Ok(obj([("id", to.into()), ("at", Json::Obj(at.into_iter().map(|(id, n)| (id, n.into())).collect()))]))
             }
             ("POST", ["books", b, "mark"]) => {
                 let mut f = fields()?;
@@ -176,7 +180,13 @@ impl App {
                 Ok(ok())
             }
             ("POST", ["books", b, "trash"]) => {
-                self.lib.discard(b)?;
+                let mut f = fields()?;
+                let empty = f.bool("empty"); // unless there is a photo in it by now, or on its way
+                whole(f)?;
+                if empty && self.scan.awaits(b) {
+                    return Err(Fail::bad(msg::NOT_EMPTY));
+                }
+                self.lib.discard(b, empty)?;
                 self.scan.forget(b);
                 Ok(ok())
             }
@@ -298,7 +308,7 @@ impl App {
             },
             ["page", b, s, rev, n, "map"] if is_id(b) && is_id(s) => {
                 let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };
-                fs::read(self.lib.page_path(b, s, rev, n, ".map")).map(|m| Response::new(200, "application/json", m)).unwrap_or_else(|_| missing())
+                self.lib.map(b, s, rev, n).map(|m| Response::new(200, "application/json", m)).unwrap_or_else(missing)
             }
             ["page", b, s, rev, n, size] if is_id(b) && is_id(s) => {
                 let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };

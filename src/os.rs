@@ -115,6 +115,7 @@ mod mac {
                 ["Quit Flatspread", "結束 Flatspread", "退出 Flatspread"],
                 ["Edit", "編輯", "编辑"],
                 ["Undo", "還原", "撤销"],
+                ["Redo", "重做", "重做"],
                 ["Cut", "剪下", "剪切"],
                 ["Copy", "拷貝", "拷贝"],
                 ["Paste", "貼上", "粘贴"],

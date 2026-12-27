@@ -270,6 +270,25 @@ fn tints_stay_and_paper_is_white() {
     assert!(grey.iter().all(|&c| (80.0..150.0).contains(&c)), "picture {grey:?}");
 }
 
+/// Whoever keeps the colors gets cream paper as cream as the camera saw it, evenly lit, and no
+/// dark border.
+#[test]
+fn paper_keeps_its_own_color_if_asked() {
+    let mut s = Scene::new(3000);
+    let cream = [236, 226, 206];
+    s.print(0, (0.0, 0.0, 1.0, 1.0), cream);
+    let src = s.shoot(false);
+    let run = |color| process(&jpeg::encode(&src.pix, src.w, src.h, 3, 95).unwrap(), None, None, &[], &|_| None, &Options { color, ..Options::default() }).unwrap().0;
+    let m = picture(&run(ColorMode::Photo)[0]);
+    let places = [(0.1, 0.05, 0.3, 0.1), (0.4, 0.45, 0.6, 0.5), (0.7, 0.9, 0.9, 0.95)].map(|p| mean(&m, p));
+    for got in places {
+        assert!((0..3).all(|c| (got[c] / got[0] - cream[c] as f64 / cream[0] as f64).abs() < 0.05) && got[0] > 235.0, "{places:?}");
+    }
+    let rim = mean(&m, (0.0, 0.2, 0.004, 0.8));
+    assert!(rim[0] > 215.0, "{rim:?}");
+    assert!(mean(&picture(&run(ColorMode::Clean)[0]), (0.4, 0.45, 0.6, 0.5)).iter().all(|&c| c > 250.0), "else it is white");
+}
+
 /// Every setting alone and with others gives pages of the right kind and size.
 #[test]
 fn all_settings_work_together() {
@@ -566,6 +585,10 @@ fn a_blurred_page_is_noticed() {
         let (photo, laser) = moving(right, down);
         let p = process(&photo, Some(&laser), None, &[], &|_| None, &Options::default()).unwrap().0;
         assert!(!p[1].blurred, "the other page lay still");
+        // What is smeared is not taken for paper: one has to see what went wrong.
+        let m = picture(&p[0]);
+        let seen = (0..m.w * m.h).filter(|i| m.pix[i * 3 + 1] < 225).count() as f64 / (m.w * m.h) as f64;
+        assert!(!p[0].blurred || seen > 0.02, "{seen}");
         p[0].blurred
     });
     assert_eq!(seen, [false, true, true, true], "still, askew, sideways, down");

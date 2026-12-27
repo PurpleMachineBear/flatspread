@@ -44,8 +44,9 @@ pub struct State {
     relit: bool, // the brightness has just been changed
     pub book: String,                  // where captures go
     pub pending: Option<Pending>, // the photo asked for
+    landing: Option<String>, // the book for which one is being saved
     pub retake: String,               // the capture that the next photo replaces, whoever triggers it
-    pub before: String,               // the capture that new ones are put before; empty: at the end
+    pub before: String,               // the capture that the next one is put before; empty: at the end
     calib: Option<Vec<u8>>,
     last: (String, String),     // book and shot of the newest photo, for its laser image
     pub unsaved: VecDeque<Unsaved>, // photos that found no room on the disk, the oldest first
@@ -76,9 +77,9 @@ pub struct Unsaved {
 
 impl State {
     /// Whether a photo is on its way. The scanner hands it over together with its laser image,
-    /// so once this ends the page may be turned.
+    /// so once this ends the page may be turned. By then the photo is in its book.
     pub fn taking(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PHOTO_WAIT)
+        self.landing.is_some() || self.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PHOTO_WAIT)
     }
 }
 impl Pending {
@@ -136,6 +137,7 @@ impl Scanner {
                     while let Some(e) = src.events().next() {
                         // One bad event must not end the connection.
                         if catch_unwind(AssertUnwindSafe(|| me.handle(e, &*src, &mut turn))).is_err() {
+                            lock(&me.state).landing = None;
                             me.fail("internal error while receiving from the scanner".into());
                         }
                     }
@@ -198,10 +200,11 @@ impl Scanner {
                     // One asked for before the retake was is not meant by it.
                     let retake = if p.as_ref().is_none_or(|p| p.replace == s.retake) { std::mem::take(&mut s.retake) } else { String::new() };
                     let (book, replace) = p.map_or_else(|| (s.book.clone(), retake), |p| (p.book, p.replace));
-                    let before = if book == s.book { s.before.clone() } else { String::new() };
+                    // Like a retake, a place in between holds for one photo: the next ones go to the end.
+                    let before = if book == s.book { std::mem::take(&mut s.before) } else { String::new() };
                     // With a calibration, this scanner sends a laser image after every photo.
                     let wait = if s.calib.is_some() { LASER_WAIT } else { Duration::ZERO };
-                    s.last = Default::default();
+                    (s.last, s.landing) = (Default::default(), Some(book.clone()));
                     (Unsaved { book, replace, before, photo, laser: None, calib: None }, wait)
                 };
                 // Those before it have to go first.
@@ -210,6 +213,8 @@ impl Scanner {
                     Ok(at) => lock(&self.state).last = at,
                     Err(e) => self.set_aside(new, e),
                 }
+                lock(&self.state).landing = None;
+                self.changes.bump();
             }
             Event::Laser(b) => {
                 let ((book, shot), calib) = {
@@ -314,6 +319,12 @@ impl Scanner {
         }
     }
 
+    /// Whether a photo for this book is on its way or not saved yet.
+    pub fn awaits(&self, book: &str) -> bool {
+        let s = lock(&self.state);
+        s.taking() && (s.landing.as_deref() == Some(book) || s.pending.as_ref().is_some_and(|p| p.book == book)) || s.unsaved.iter().any(|u| u.book == book)
+    }
+
     /// Starts a book for captures that have none yet.
     pub fn new_book(&self) -> Result<String, Fail> {
         let id = self.lib.create("")?.id;
@@ -331,7 +342,7 @@ impl Scanner {
 
     /// Sets the book that captures go to, whether page turns trigger them, and the capture that
     /// the next one replaces, if any.
-    /// `before` names the one that new captures are put before; empty: they go to the end.
+    /// `before` names the one that the next capture is put before; empty: it goes to the end.
     pub fn target(&self, book: &str, auto: bool, retake: &str, before: &str) {
         let mut s = lock(&self.state);
         (s.retake, s.before) = (retake.into(), before.into());

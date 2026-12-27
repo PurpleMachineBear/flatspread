@@ -31,6 +31,7 @@ pub mod msg {
     pub const EXPORTING: &str = "another export is still running";
     pub const STOPPED: &str = "the export was stopped";
     pub const UNSAVED: &str = "photos could not be saved yet";
+    pub const NOT_EMPTY: &str = "the book has pages";
 }
 
 pub struct Fail {

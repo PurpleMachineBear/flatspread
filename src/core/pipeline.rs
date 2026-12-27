@@ -221,8 +221,8 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
         let (sheet, shape) = &sheets[i];
         let smeared = blur.map_or(0, |b| b.on(sheet));
         let l = laid[i].lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
-        let mut m = finish(l, (src.w, src.h), white, glare, (&hands, wide), &o.of(sheet.side));
-        (m.page.blurred, m.page.shape) = (smeared >= 6, shape.clone());
+        let mut m = finish(l, (src.w, src.h), white, smeared >= 6, glare, (&hands, wide), &o.of(sheet.side));
+        m.page.shape = shape.clone();
         m.look();
         m
     });
@@ -317,9 +317,9 @@ fn lay(mut s: Sheet, src: &Img, o: &Options) -> Result<Laid, String> {
 
 /// `white` is the tone of the paper, `glare` lists where lamps are mirrored in the photo and
 /// `hands` marks what covers it, with the width of that mask. `wide` is that of the photo.
-fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], glare: &[Pt], hands: (&[bool], usize), o: &Options) -> Made {
+fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], blurred: bool, glare: &[Pt], hands: (&[bool], usize), o: &Options) -> Made {
     let Laid { s, desk, mut m, low, mut lit } = l;
-    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred: false, glare: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None, map: Vec::new() };
+    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred, glare: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None, map: Vec::new() };
     p.map = (0..MAP * MAP).map(|k| s.at((k % MAP) as f64 / (MAP - 1) as f64, (k / MAP) as f64 / (MAP - 1) as f64)).map(|Pt { x, y }| (x, y * photo.0 as f64 / photo.1 as f64)).map(|(x, y)| match o.rotate {
         90 => Pt { x: y, y: 1.0 - x },
         270 => Pt { x: 1.0 - y, y: x },
@@ -350,12 +350,18 @@ fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], glare: &[Pt], hands: 
         (p.finger, p.covered) = (true, true);
         below = dilate(&over(&s, hands, low.w, low.h), low.w, low.h, low.w / 60, true);
     }
-    clean(&mut m, &paper, mask.as_deref(), low.w, low.h, o.color, desk.map(|d| d && o.edges));
-    if o.color != ColorMode::Photo {
-        // Desk can only show by as much as the outline may be off.
-        let rim = std::array::from_fn(|k| if !desk[k] || !o.edges { 0.0 } else if s.sure[k] { 0.02 } else { 1.0 / 9.0 });
-        let mm = m.w as f64 / (s.w * VIEW);
-        tidy(&mut m, rim, o.specks, Some(&paper), mm);
+    // Smeared print is pale, and would be taken for paper. It has to be seen what went wrong.
+    let color = if blurred { ColorMode::Photo } else { o.color };
+    clean(&mut m, &paper, mask.as_deref(), low.w, low.h, color, desk.map(|d| d && o.edges));
+    // Desk can only show by as much as the outline may be off.
+    let rim = std::array::from_fn(|k| if !desk[k] || !o.edges { 0.0 } else if s.sure[k] { 0.02 } else { 1.0 / 9.0 });
+    let mm = m.w as f64 / (s.w * VIEW);
+    tidy(&mut m, rim, o.specks && color != ColorMode::Photo, Some(&paper), mm);
+    if o.color == ColorMode::Photo {
+        // The light is even now, and the paper gets its own color back.
+        let top = white.iter().fold(1.0, |a: f64, &b| a.max(b));
+        let own: [[u8; 256]; 3] = white.map(|w| std::array::from_fn(|i| (i.min(PAPER as usize) as f64 * w / top + 0.5) as u8));
+        par::rows_mut(&mut m.pix, m.w * 3, |_, out| out.chunks_exact_mut(3).for_each(|p| p.iter_mut().zip(&own).for_each(|(v, own)| *v = own[*v as usize])));
     }
     let mut gaps = gaps(&s, &m, glare);
     let (w, h) = Sight::cells(&m);

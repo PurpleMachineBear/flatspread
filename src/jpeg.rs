@@ -65,6 +65,14 @@ pub fn size(b: &[u8]) -> Result<(usize, usize), String> {
     Ok((w as usize, h as usize))
 }
 
+/// Notes in a file made by `encode` how many pixels there are to an inch.
+pub fn set_dpi(b: &mut [u8], dpi: f64) {
+    if let Some(head) = b.get_mut(2..20).filter(|h| h.starts_with(b"\xff\xe0\0\x10JFIF\0")) {
+        let d = (dpi.round() as u16).to_be_bytes();
+        head[11..16].copy_from_slice(&[1, d[0], d[1], d[0], d[1]]);
+    }
+}
+
 /// How far a camera says its photo has to be turned clockwise to stand upright.
 pub fn turned(b: &[u8]) -> i64 {
     let tag = || -> Option<u16> {
@@ -100,7 +108,16 @@ pub fn decode(b: &[u8], denom: usize) -> Result<(Buf<u8>, usize, usize), String>
             return Ok((p, w, h));
         }
     }
-    let (w, h) = (w.div_ceil(denom), h.div_ceil(denom));
+    decode_to(b, (w.div_ceil(denom), h.div_ceil(denom)))
+}
+
+/// The same at so many eighths of its size.
+pub fn decode_eighths(b: &[u8], n: usize) -> Result<(Buf<u8>, usize, usize), String> {
+    let (w, h) = size(b)?;
+    if n == 8 { decode(b, 1) } else { decode_to(b, ((w * n).div_ceil(8), (h * n).div_ceil(8))) }
+}
+
+fn decode_to(b: &[u8], (w, h): (usize, usize)) -> Result<(Buf<u8>, usize, usize), String> {
     let t = Turbo::new(tjInitDecompress)?;
     let mut pix = Buf::<u8>::new(w * h * 3);
     pix.fill(0); // a damaged file must not show an earlier picture

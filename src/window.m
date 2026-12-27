@@ -44,6 +44,9 @@
 	return NSTerminateLater;
 }
 - (void)gone { [NSApp replyToApplicationShouldTerminate:YES]; }
+// The page knows what was done last.
+- (void)undone:(id)s { [self.web evaluateJavaScript:@"fromMenu(false)" completionHandler:nil]; }
+- (void)redone:(id)s { [self.web evaluateJavaScript:@"fromMenu(true)" completionHandler:nil]; }
 // The size of everything, for tired eyes.
 - (void)plain:(id)s { self.web.pageZoom = 1; }
 - (void)larger:(id)s { self.web.pageZoom = MIN(self.web.pageZoom * 1.1, 2.5); }
@@ -94,19 +97,20 @@ void runWindow(const char *url, const char *const *texts, void (*quit)(void)) {
 		NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@(texts[2])];
 		item(app, @(texts[0]), @selector(hide:), @"h");
 		item(app, @(texts[1]), @selector(terminate:), @"q");
-		item(edit, @(texts[3]), @selector(undo:), @"z");
-		item(edit, @(texts[4]), @selector(cut:), @"x");
-		item(edit, @(texts[5]), @selector(copy:), @"c");
-		item(edit, @(texts[6]), @selector(paste:), @"v");
-		item(edit, @(texts[7]), @selector(selectAll:), @"a");
-		NSMenu *view = [[NSMenu alloc] initWithTitle:@(texts[8])], *win = [[NSMenu alloc] initWithTitle:@(texts[12])];
-		item(view, @(texts[9]), @selector(plain:), @"0");
-		item(view, @(texts[10]), @selector(larger:), @"+");
-		NSMenuItem *bare = item(view, @(texts[10]), @selector(larger:), @"="); // the same key without shift
+		item(edit, @(texts[3]), @selector(undone:), @"z");
+		item(edit, @(texts[4]), @selector(redone:), @"Z"); // with shift
+		item(edit, @(texts[5]), @selector(cut:), @"x");
+		item(edit, @(texts[6]), @selector(copy:), @"c");
+		item(edit, @(texts[7]), @selector(paste:), @"v");
+		item(edit, @(texts[8]), @selector(selectAll:), @"a");
+		NSMenu *view = [[NSMenu alloc] initWithTitle:@(texts[9])], *win = [[NSMenu alloc] initWithTitle:@(texts[13])];
+		item(view, @(texts[10]), @selector(plain:), @"0");
+		item(view, @(texts[11]), @selector(larger:), @"+");
+		NSMenuItem *bare = item(view, @(texts[11]), @selector(larger:), @"="); // the same key without shift
 		bare.hidden = bare.allowsKeyEquivalentWhenHidden = YES;
-		item(view, @(texts[11]), @selector(smaller:), @"-");
-		item(win, @(texts[13]), @selector(performMiniaturize:), @"m");
-		item(win, @(texts[14]), @selector(performClose:), @"w");
+		item(view, @(texts[12]), @selector(smaller:), @"-");
+		item(win, @(texts[14]), @selector(performMiniaturize:), @"m");
+		item(win, @(texts[15]), @selector(performClose:), @"w");
 		for (NSMenu *m in @[app, edit, view, win]) { NSMenuItem *i = [NSMenuItem new]; i.submenu = m; [bar addItem:i]; }
 		NSApp.mainMenu = bar;
 		NSApp.windowsMenu = win;

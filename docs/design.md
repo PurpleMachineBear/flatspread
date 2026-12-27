@@ -82,7 +82,8 @@ is compiled in.
    with what goes on below: what lies on both sides of the finger, a band that runs out of the
    page, or the ground around it. A hand that hides much of a page stays, told from a printed
    picture by the arm that reaches in from outside the view. A page is flagged if they may cover
-   text, or if the photo is blurred compared with the laser picture.
+   text, or if the photo is blurred compared with the laser picture. A blurred page keeps its tones:
+   smeared print is so pale that it would be cleaned away as paper.
    Pencil and pale lines are told from what shines through the paper by their sharpness, as the
    other side is blurred by the paper itself; black and white pages use the same judgement. Dust is
    a lone mark with less ink than any character, in square millimetres. A photo is blurred if it
@@ -118,7 +119,20 @@ each on all cores. A photo that brings the app down twice is left out the third 
 Files are written under another name first and then put in place, photos before the entry in
 `book.json`, so that a crash leaves either the old state or the new one. Removed books go to the
 system's trash when the app ends; until then the removal can be undone. Exports run on their own and
-do not wait for the text recognition of other books.
+do not wait for the text recognition of other books. A file gets the pages as they were when its
+export began: whatever is made again or removed meanwhile stays on disk until it is done.
+
+Which pages are left out of exports is noted by the side they lie on, not by their number, so that
+it holds when the order changes or a photo has one page for a while. What was removed goes back
+between its neighbours, whatever order that happens in (`Book::put_back`).
+
+## Undo
+
+Each change of a book registers how to take it back and how to do it again. Changes and their
+undoing go one after another, each seeing what came of the last. A step leaves the list only once it
+has been undone, so nothing is lost if that fails because pages are still in work. Undo first waits
+for a photo on its way, since that is what was done last, and takes back photos of automatic capture
+as well. It works on the book that is open and never on another one.
 
 ## Speed and memory
 

@@ -371,6 +371,9 @@ pub fn gauss(v: &[f64], w: usize, h: usize, s: f64) -> Buf<f64> {
     pass(&pass(v, w), h)
 }
 
+/// How light paper is where tones stay as they are: what shines more is still seen.
+pub const PAPER: f64 = 250.0;
+
 /// What becomes of tones.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tones {
@@ -385,7 +388,7 @@ impl Tones {
     /// How light something comes out, for how light it is; both compared with paper.
     pub fn of(self, r: f64) -> f64 {
         match self {
-            Tones::Photo => return r * 250.0 / 255.0,
+            Tones::Photo => return r * PAPER / 255.0,
             Tones::Picture => return clamp((r - 0.03) / 0.94, 0.0, 1.0),
             Tones::Faint => return clamp((r - 0.16) / (0.97 - 0.16), 0.0, 1.0),
             Tones::Drawn => return clamp((r - 0.75) / (0.925 - 0.75), 0.0, 1.0),
@@ -594,7 +597,7 @@ pub fn clean(m: &mut Img, f: &Field, finger: Option<&[bool]>, fw: usize, fh: usi
     let lut = tone_curve(if photo { Tones::Photo } else { Tones::Print });
     let art = f.art.as_ref().filter(|_| !photo).map(|a| (a, tone_curve(Tones::Picture)));
     let tints: Vec<[[u8; 256]; 3]> = f.tints.iter().filter(|_| !photo).map(|t| t.map(tint_curve)).collect();
-    let white = if photo { 250.0 } else { 255.0 };
+    let white = if photo { PAPER } else { 255.0 };
     let faint = if photo {
         None
     } else {

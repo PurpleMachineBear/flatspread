@@ -46,11 +46,13 @@ Also good to know:
   book is back on the shelf. New captures can be inserted at that place. This uses text recognition;
   on Linux it only knows after a searchable PDF was exported.
 - Pencil, pale ruled lines and tints stay; what shines through from the other side of the paper goes.
-- Export the whole book or only the pages you select: PDF in full quality or as a small file, or one
-  JPEG per page. Leave out, remove or rearrange pages, or move them to another book, many at a time if
-  you like: press Select, then click them.
-- One page of a pair can have its own colors and be turned by itself. Every step can be undone and
-  redone, and removed pages wait in a list from which they can be put back.
+- Export the whole book or only the pages you select: PDF in full quality or as a small file (about
+  150 dpi), or one JPEG per page. Leave out, remove or rearrange pages, or move them to another book,
+  many at a time if you like: press Select, then click them.
+- Any page, or all that are selected, can have its own colors and be turned by itself; “Original”
+  keeps the color of the paper. Pages can be worked on by keyboard alone, and what happens is
+  announced to screen readers. Every step can be undone and redone, and removed pages wait in a list
+  from which they can be put back.
 - See a page beside the photo it came from. Enlarged, both show the same place and move together.
 - Margins upright, covers and picture pages flat as well, and all pages of a book on one size.
 - Searchable PDF in the original paper size. Chinese, English and Japanese are recognized on your

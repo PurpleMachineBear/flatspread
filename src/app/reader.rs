@@ -212,7 +212,7 @@ pub fn file(l: &Library, p: &Leaf) -> PathBuf {
 }
 
 fn current(l: &Library, p: &Leaf) -> bool {
-    l.snapshot(&p.book).is_ok_and(|b| b.shots.iter().any(|s| s.id == p.shot && s.made == p.rev && s.status == Status::Done))
+    l.held(&p.book) || l.snapshot(&p.book).is_ok_and(|b| b.shots.iter().any(|s| s.id == p.shot && s.made == p.rev && s.status == Status::Done))
 }
 
 struct Helper {
