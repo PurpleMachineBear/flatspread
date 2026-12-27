@@ -122,9 +122,11 @@ system's trash when the app ends; until then the removal can be undone. Exports 
 do not wait for the text recognition of other books. A file gets the pages as they were when its
 export began: whatever is made again or removed meanwhile stays on disk until it is done.
 
-Which pages are left out of exports is noted by the side they lie on, not by their number, so that
-it holds when the order changes or a photo has one page for a while. What was removed goes back
-between its neighbours, whatever order that happens in (`Book::put_back`).
+Which pages are left out of exports, or are fine as they are, is noted by the half of the photo they
+lie in, so that it holds when the order changes, the photo is turned, or has one page for a while.
+What was removed goes back between its neighbours, whatever order that happens in
+(`Book::put_back`). When pages move to another book, both books change in one step.
+[Verification](verification.md) says which of this is checked for every order of events.
 
 ## Undo
 
@@ -132,7 +134,10 @@ Each change of a book registers how to take it back and how to do it again. Chan
 undoing go one after another, each seeing what came of the last. A step leaves the list only once it
 has been undone, so nothing is lost if that fails because pages are still in work. Undo first waits
 for a photo on its way, since that is what was done last, and takes back photos of automatic capture
-as well. It works on the book that is open and never on another one.
+as well. It works on the book that is open and never on another one. What an
+action means is settled at the click: whatever changes until its turn comes, it does not reach other
+pages. What the scanner took is read from a list that the server keeps, so that no photo is missed
+between two looks, and each knows which page it replaced.
 
 ## Speed and memory
 

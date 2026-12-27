@@ -9,6 +9,8 @@ pub mod reader;
 pub mod scanner;
 pub mod settings;
 #[cfg(test)]
+mod proofs;
+#[cfg(test)]
 mod tests;
 pub mod turn;
 

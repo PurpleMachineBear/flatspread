@@ -143,6 +143,6 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # 不用 root 就能使用掃�
 
 ## 開發
 
-`cargo test --release` 會執行全部測試，不需要掃描器。`node tests/ui.mjs target/release/flatspread demo` 會在 Chrome 裡把整個介面操作一遍（需要 Node 22 以上，不用裝套件）。另見[運作原理](docs/design.md)與[掃描器通訊方式](docs/device-notes.md)（英文）。
+`cargo test --release` 會執行全部測試，不需要掃描器。`node tests/ui.mjs target/release/flatspread demo` 會在 Chrome 裡把整個介面操作一遍（需要 Node 22 以上，不用裝套件），`node tests/walk.mjs target/release/flatspread demo` 則在介面裡隨機操作。頁面不會遺失或弄混這件事，另外以窮舉方式檢查：在電腦跑得完的範圍內，每一種先後順序都走過一遍，見[哪些有證明、哪些只是抽樣](docs/verification.md)（英文）。凡是更動書本、檔案、執行緒或復原的修改，都要附上這種檢查。另見[運作原理](docs/design.md)與[掃描器通訊方式](docs/device-notes.md)（英文）。
 
 [MIT 授權](LICENSE)，[第三方元件](THIRD-PARTY.md)

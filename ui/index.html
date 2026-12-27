@@ -22,7 +22,7 @@
   <button id="booksBtn" aria-haspopup="dialog"><svg><use href="#i-book"/></svg><span>Books</span></button>
   <input id="title" aria-label="Title of the book" placeholder="No book open" disabled autocomplete="off" spellcheck="false">
   <span id="count" class="dim"></span>
-  <span class="grow"></span>
+  <span id="busy" class="grow dim"></span>
   <button id="project" hidden>Projector</button>
   <button id="importBtn">Import photos</button>
   <input id="file" type="file" accept="image/*" multiple hidden>
@@ -47,7 +47,7 @@
     <div id="armed" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="another">Insert another</button><button id="disarm">Cancel</button></div>
     <div class="row" id="target"><span id="targetMsg"></span><button id="freshBook">Start a new book</button></div>
     <div class="row" id="more">
-      <span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><output id="light">0</output><button id="lit" class="icon" aria-label="Brighter">+</button>
+      <span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><span id="light">0</span><button id="lit" class="icon" aria-label="Brighter">+</button>
       <span class="grow"></span><button id="unplug">Disconnect</button>
     </div>
   </section>
@@ -63,6 +63,7 @@
     <div id="scroll">
       <div id="grid" role="listbox" aria-multiselectable="true" aria-label="Pages"></div>
       <div id="empty" hidden></div>
+      <div class="row" id="goneRow" hidden><span class="dim" id="goneN"></span><button id="goneBtn">Put back…</button></div>
     </div>
     <button id="pill" hidden></button>
     <div id="picked" role="toolbar" aria-label="Selected pages" hidden>
@@ -88,7 +89,6 @@
   <h3>Book</h3>
   <label class="check"><input type="checkbox" data-opt="swapLR"><span>Read right to left (right page first)</span></label>
   <div class="row"><span class="grow">Camera direction</span><button id="rot">Turn 90°</button></div>
-  <div class="row" id="goneRow"><span class="grow" id="goneN"></span><button id="goneBtn">Put back…</button></div>
 </div>
 <div id="looks" class="pop" role="dialog" aria-label="Colors, turn" hidden>
   <h3>Colors</h3>
@@ -133,7 +133,7 @@
     </fieldset>
     <div id="exNote" class="note row" hidden><span id="exWarn" class="grow"></span><button type="button" id="exCheck">Check pages</button></div>
     <p id="exWrong" class="note" hidden></p>
-    <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo">Export</button></div>
+    <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo" aria-describedby="exWarn">Export</button></div>
   </form>
   <div id="exBusy" hidden><p id="exWhat"></p><progress id="exBar" aria-labelledby="exWhat"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
   <div id="exDone" hidden>
@@ -145,7 +145,7 @@
 <dialog id="viewer" aria-labelledby="vPos">
   <div class="bar">
     <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><strong id="vPos"></strong><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
-    <span id="vState" class="flag"></span>
+    <span id="vState" class="flag"></span><button id="vOwn">Use book settings</button>
     <span id="vHold" class="grow dim small"></span>
     <button id="vFlag" hidden>Next page to check<kbd>N</kbd></button>
     <button id="vCompare" aria-pressed="false">Compare with photo<kbd>C</kbd></button>
@@ -158,7 +158,6 @@
     <div class="seg" id="vScope" role="group" aria-label="Change the look of"><button data-v="">Both pages</button><button></button><button></button></div>
     <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original</button></div>
     <button id="vRot">Turn 90°</button>
-    <button id="vOwn" hidden>Use book settings</button>
     <div class="end"><button id="vUp">Move earlier</button><button id="vDown">Move later</button><button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button></div>
   </div>
 </dialog>

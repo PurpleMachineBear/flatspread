@@ -48,17 +48,21 @@ const act = f => async e => { try { await f(e); } catch (x) { toast(x.message); 
 
 // What those hear who listen to the screen: one sentence for whatever happens. Nothing else on the
 // page speaks up by itself.
+// What `about` the same thing has not been said yet when more comes gives way to that.
 let saying = [];
-const tell = m => {
-  if (!m || saying.includes(m)) return;
-  if (!saying.length) { $('say').textContent = ''; setTimeout(() => { $('say').textContent = saying.join(' '); saying = []; }, 150); }
-  saying.push(m);
+const tell = (m, about) => {
+  if (!m || saying.some(s => s.m === m)) return;
+  if (!saying.length) { $('say').textContent = ''; setTimeout(() => { $('say').textContent = saying.map(s => s.m).join(' '); saying = []; }, 150); }
+  if (about) saying = saying.filter(s => s.about !== about);
+  saying.push({ m, about });
 };
 // Whatever changes a book, or takes a change back, waits for what was asked before, and then sees
 // what came of that.
 let queue = Promise.resolve();
 const inTurn = f => { const p = queue.then(f); queue = p.catch(() => {}); return p; };
-const doing = f => act(e => inTurn(() => f(e)));
+// What is meant by a click is settled at once: `f` notes what is selected and open, and returns what
+// to do with it when its turn comes. By then the pages may be others.
+const doing = f => act(e => { const run = f(e); return run && inTurn(run); });
 // What can be undone stays so after the message is gone, but only while its book is open: nobody
 // expects a change elsewhere. It goes from one list to the other once that has worked.
 let gone; const undone = [], redone = [];
@@ -71,44 +75,59 @@ const pass = async (u, from, to, run) => {
   try { await run(); } catch (e) { if (e.gone) from.splice(from.indexOf(u), 1); throw e; }
   from.splice(from.indexOf(u), 1); to.push(u); await refresh(); return true;
 };
+// The order of the photos before a step and after it. What is brought back is told where to go:
+// its neighbours may have changed places since.
+const order = u => !S.book || u?.book && u.book !== bookId ? [] : S.book.shots.map(s => s.id);
 const undo = async u => {
-  const what = said(u); hush(); if (!await pass(u, undone, redone, u.back)) return;
-  u.home = bookId; toast(t('Undone ({what})', { what: what.replace(/[。.]$/, '') }), () => inTurn(() => redo(u)), t('Redo'));
+  const what = said(u), is = order(u); hush(); if (!await pass(u, undone, redone, () => u.back(u.was))) return;
+  u.is = is;
+  u.home = bookId; toast(u.undid && u.undid() || t('Undone ({what})', { what: what.replace(/[。.]$/, '') }), () => inTurn(() => redo(u)), t('Redo'));
+  const e = document.activeElement; if (keyed && e?.matches('.pg')) e.scrollIntoView({ block: 'nearest' });
 };
-const redo = async u => { hush(); if (await pass(u, redone, undone, u.again)) offer(said(u), u); };
+const redo = async u => { const was = order(u); hush(); if (!await pass(u, redone, undone, () => u.again(u.is))) return; u.was = was; offer(said(u), u); };
 // A photo on its way is what was done last, so it is waited for.
 const landed = async () => { for (let i = 1; S.scanner.taking && i < 300; i++) { await new Promise(f => setTimeout(f, 50)); if (i % 20 === 0) await refresh(); } };
-const takeBack = doing(async () => { await landed(); const u = undone.findLast(u => !u.book || u.book === bookId); if (u) await undo(u); else toast(t('There is nothing to undo.')); });
-const takeForth = doing(async () => { const u = redone.findLast(u => !u.book || u.home === bookId); if (u) await redo(u); else toast(t('There is nothing to redo.')); });
+const takeBack = doing(() => async () => { await landed(); const u = undone.findLast(u => !u.book || u.book === bookId); if (u) await undo(u); else toast(t('There is nothing to undo.')); });
+const takeForth = doing(() => async () => { const u = redone.findLast(u => !u.book || u.home === bookId); if (u) await redo(u); else toast(t('There is nothing to redo.')); });
 // Behind an open dialog everything is inert, so the message has to move in there, and out again.
-const seat = () => { const home = all('dialog[open]').at(-1) || ($('stage').hidden ? document.body : $('stage')); if ($('toast').parentNode !== home) home.append($('say'), $('toast')); };
+const seat = () => { const home = all('dialog[open]').at(-1) || ($('stage').hidden ? document.body : $('stage')); if ($('toast').parentNode === home) return; if (!saying.length) $('say').textContent = ''; home.append($('say'), $('toast')); };
 const modal = d => { d.showModal(); seat(); };
 addEventListener('close', seat, true);
-function toast(m, run, name) {
+function toast(m, run, name, about) {
   const box = $('toast'); seat();
-  $('toastMsg').textContent = m; $('undo').hidden = !run; $('undo').textContent = name || t('Undo');
+  $('toastMsg').textContent = m; $('undo').hidden = !run; if ($('viewer').open) $('viewer').style.setProperty('--caps', Math.max(10, innerHeight - $('vCaps').getBoundingClientRect().top + 10) + 'px'); $('undo').textContent = name || t('Undo');
   $('undo').onclick = run && act(async () => { box.hidden = true; await run(); });
   // Beside an open panel, not over it
   const p = document.querySelector('.pop:not([hidden])')?.getBoundingClientRect(); box.dataset.side = !p ? '' : p.left + p.right > innerWidth ? 'left' : 'right';
-  box.hidden = false; tell(m); fade(run ? 12000 : 6000);
+  box.hidden = false; tell(m, about); fade(run ? 12000 : 6000);
 }
 // It stays while somebody is about to press its button.
 const fade = ms => { clearTimeout(gone); gone = setTimeout(() => { if ($('undo').matches(':hover,:focus')) fade(2000); else hush(); }, ms); };
-const offer = (m, u) => toast(m, u && (() => inTurn(() => undo(u))));
+const offer = (m, u) => toast(m, u && (!u.book || u.book === bookId) && (() => inTurn(() => undo(u))));
 // Does something, says so, and knows how to take it back and to do it again. What is said may
 // depend on what came of it.
-const change = async (what, run, back, quiet, book = bookId) => {
-  await run(); const u = undoable(what, back, run, book); await refresh();
+const change = async (what, run, back, quiet, book = bookId, undid) => {
+  const was = order(); await run(); const u = Object.assign(undoable(what, back, run, book), { was, undid }); await refresh();
   quiet ? tell(said(u)) : offer(said(u), u);
 };
 
+// The scanner has its say in what happens, too: the app numbers its photos, so that none is missed
+// or taken for something else, whatever goes on besides. Each can be undone.
+let heardOf = '', heardNew = []; // the number of the last one, and those not shown yet
+function hear() {
+  if (heardOf === '' || S.scanner.taken < heardOf) heardOf = S.scanner.taken;
+  for (const p of S.taken) if (p.n > heardOf) {
+    heardOf = p.n; heardNew.push({ ...p, step: p.was ? replaced(p) : captured(p) });
+    if (p.lost) toast(t('What this photo was meant for is gone. It is now at the end of “{book}”.', { book: S.books.find(b => b.id === p.book)?.title || '' }));
+  }
+}
 let sent = 0, got = 0; // an answer that comes late must not bring back what is over
 async function refresh() {
-  const id = bookId, no = ++sent, r = await api('state?book=' + encodeURIComponent(id));
+  const id = bookId, no = ++sent, r = await api(`state?book=${encodeURIComponent(id)}&since=${heardOf}`);
   if (id !== bookId) return refresh(); // another book was opened meanwhile
   if (no < got) return;
   got = no;
-  const old = S; S = r;
+  const old = S; S = r; hear();
   if (S.broken.length && !told) { told = true; toast(t('{n} {n|book|books} cannot be read. See “Books” for details.', { n: S.broken.length })); }
   if (bookId && !S.book) { bookId = ''; keep('book', ''); }
   // The first photo without a book starts one.
@@ -142,6 +161,8 @@ const span = ns => { ns = ns.filter(Boolean); if (!ns.length) return ''; const a
 const nos = id => span(list.filter(x => x.s.id === id).map(x => x.no));
 const called = id => { const n = nos(id); return !n ? t('this capture') : /–/.test(n) ? t('pages {n}', { n }) : t('page {n}', { n }); };
 const rtl = s => s.pages.length === 2 && s.pages[0].side === 'R';
+// Where a page lies in its photo, whichever way up that is shown
+const lies = x => !x.p ? undefined : x.p.side === 'S' ? 'S' : (x.p.side === 'R') !== (x.s.way >= 180) ? 'R' : 'L';
 const trouble = x => x.s.status === 'error' ? say(x.s.error)
   : x.s.error ? t('This page could not be made again, so the earlier version is shown.') + t(' ') + say(x.s.error)
   : x.p?.blurred ? t('Blurred because the paper was still moving. Please retake.')
@@ -154,25 +175,26 @@ const count = n => t('{n} {n|page|pages}', { n });
 
 function render(old) {
   const b = S.book, c = S.scanner, on = c.status === 'on', was = old?.scanner.status === 'on';
-  const other = old?.book?.id !== b?.id, blank = new Set(list.filter(x => !x.p).map(x => x.key)), keys = list.map(x => x.key), sides = new Map(list.map(x => [x.key, x.p?.side]));
+  const other = old?.book?.id !== b?.id, blank = new Set(list.filter(x => !x.p).map(x => x.key)), jumps = new Set(list.filter(x => x.gap).map(x => x.key)), keys = list.map(x => x.key), sides = new Map(list.map(x => [x.key, lies(x)]));
   list = pagesOf(b); total = list.filter(x => x.no).length; toCheck = list.filter(flawed); lost = toCheck.filter(x => !x.p).length;
   const busy = (b?.shots || []).filter(s => s.status === 'queued').length;
   // Where the page is gone that the keys had reached, the one next to it is.
   if (at(focusKey) < 0) { const i = keys.indexOf(focusKey); focusKey = [...keys.slice(i + 1), ...keys.slice(0, Math.max(0, i)).reverse()].find(k => at(k) >= 0) || list[0]?.key || ''; }
   if (old && c.status !== old.scanner.status) tell(on ? t('The scanner is connected.') : c.status === 'connecting' ? t('Connecting…') : c.error ? say(c.error) : t('The scanner is not connected.'));
+  if (old && c.light !== old.scanner.light) tell(`${t('Brightness')} ${c.light}`, 'light');
   // What is selected stays so when a photo is done, which then has more pages, or is taken again.
   if (sel.size) {
-    const now = new Map(list.map(x => [x.key, x.p?.side])), were = [...sel].filter(k => !now.has(k) || blank.has(k) || now.get(k) !== sides.get(k));
+    const now = new Map(list.map(x => [x.key, lies(x)])), were = [...sel].filter(k => !now.has(k) || blank.has(k) || now.get(k) !== sides.get(k));
     for (const k of were) { sel.delete(k); base = base.filter(x => x !== k); }
     for (const k of were) {
-      const id = k.split('/')[0], s = b?.shots.find(s => s.id === id || s.under?.includes(id)), xs = list.filter(x => s && x.s === s), same = xs.filter(x => x.p?.side === sides.get(k));
+      const id = k.split('/')[0], s = b?.shots.find(s => s.id === id || s.under?.includes(id)), xs = list.filter(x => s && x.s === s), same = xs.filter(x => lies(x) === sides.get(k));
       for (const x of blank.has(k) || !same.length ? xs : same) { sel.add(x.key); base.push(x.key); }
     }
   }
 
   if (document.activeElement !== $('title') || other) $('title').value = b ? b.title : '';
   $('title').disabled = !b;
-  $('count').textContent = !b || !list.length ? '' : count(total) + (busy ? ' · ' + t('{n} {n|photo|photos} in progress', { n: busy }) : '');
+  $('count').textContent = !b || !list.length ? '' : count(total); $('busy').textContent = busy ? '· ' + t('{n} {n|photo|photos} in progress', { n: busy }) : '';
   $('export').disabled = !S.exporting && (!total || busy > 0); $('export').textContent = t(S.exporting ? 'Exporting…' : 'Export'); $('export').title = busy ? t('Some pages are still in progress.') : '';
   $('export').classList.toggle('primary', !stageOn() && total > 0);
   $('project').hidden = !on; $('connect').hidden = stageOn();
@@ -191,13 +213,14 @@ function render(old) {
   }
   const out = b?.removed || []; $('goneRow').hidden = !out.length; $('goneN').textContent = t('Removed: {what}', { what: count(out.reduce((n, r) => n + (r.shot.pages.length || 1), 0)) });
   if ($('gone').open) goneList();
-  $('tools').hidden = !list.length && !out.length; $('pick').hidden = $('sizeBox').hidden = !list.length;
+  $('tools').hidden = !list.length;
   // Warnings come and go while photos are worked on: neither the buttons nor the pages may move.
   const seen = other ? [] : inView(); $('warn').hidden = !toCheck.length;
   $('warnMsg').textContent = [lost && t('{n} {n|photo|photos} failed', { n: lost }), toCheck.length > lost && t('{n} {n|page|pages} to check', { n: toCheck.length - lost })].filter(Boolean).join(' · ');
   fill(); grid(); hold(seen); stick(); picked(); steps(on);
   if (other) { news.clear(); newest = instead = ''; known = new Set((b?.shots || []).map(s => s.id)); missed.clear(); follow = on; if (on && !narrow.matches) toEnd(); else { scroller.scrollTop = 0; pill(); } }
-  else arrivals(old, on);
+  arrivals(old, on); if (!other) skipped(jumps);
+  judged();
   if (on && !was && !narrow.matches) toEnd();
   if (joining && c.status !== 'connecting') { joining = false; (on ? $('shoot') : $('viewGo')).focus({ focusVisible: true }); }
   lastPane();
@@ -213,46 +236,55 @@ const still = id => id && S.book?.shots.find(s => s.id === id || s.under?.includ
 const beyond = (id, way) => { const out = S.book?.removed || []; for (let n = 0; n <= out.length; n++) { const r = out.find(r => r.shot.id === id), s = r && still(r[way]); if (!r || s) return s; id = r[way]; } };
 
 // What has come in since the last look. The scanner says so aloud, because one looks at the book.
-let known = new Set(), news = new Map(), missed = new Set(), follow = true, importing = null; // the captures that came in during an import
+let known = new Set(), news = new Map(), missed = new Set(), follow = true;
 let newest = '', instead = ''; // the capture taken last, and the one it replaced
 const quiet = new Set(); // captures that come back by an undo
 function arrivals(old, on) {
-  let more = false, put = '';
-  let taken = false; const were = new Set((old?.book?.shots || []).map(s => s.id));
+  let more = false, taken = false; const put = [], were = new Set((old?.book?.shots || []).map(s => s.id));
+  const mine = heardNew.filter(p => p.book === bookId && still(p.shot)); heardNew = [];
+  for (const p of mine) {
+    const into = !!slot && p.before === slot;
+    news.set(p.shot, p.was ? p.step : null); taken ||= !!p.was || into; [newest, instead] = [p.shot, p.was]; added = into ? p.shot : ''; if (into) { slot = before = ''; put.push(p.shot); }
+    if (!p.was) regain = '';
+    flash();
+  }
   for (const s of S.book?.shots || []) {
     if (!known.has(s.id)) {
       known.add(s.id);
-      const was = s.under?.find(id => were.has(id)) || ''; // the one it takes the place of
-      const next = S.book.shots[S.book.shots.indexOf(s) + 1], into = !was && !!slot && !!next && (next.id === slot || !!next.under?.includes(slot));
-      if (into || !was && quiet.has(s.id)) put = s.id;
-      else if (!was) { more = true; if (!follow || narrow.matches || held()) missed.add(s.id); }
-      if (importing) importing.push(s.id);
-      else if (on && !quiet.delete(s.id)) {
-        news.set(s.id, was ? replaced(bookId, s.id, was) : null); taken = was || into; newest = s.id; instead = was; added = into ? s.id : ''; if (into) slot = ''; flash();
-        if (!was) { regain = ''; captured(bookId, s.id); }
-      }
+      if (quiet.delete(s.id)) put.push(s.id);
+      else if (!put.includes(s.id) && !s.under?.some(id => were.has(id))) { more = true; if (!follow || narrow.matches || held()) missed.add(s.id); } // it takes no other's place
     }
     if (news.has(s.id) && s.status !== 'queued') { announce(s, news.get(s.id)); news.delete(s.id); }
   }
-  if (put && !narrow.matches) cards.get(put)?.scrollIntoView({ block: 'nearest' });
-  if (more && follow && !narrow.matches && !held()) toEnd(); else pill();
+  if (put.length && !narrow.matches) cards.get(put.at(-1))?.scrollIntoView({ block: 'nearest' });
+  if (more && !narrow.matches && !held() && (follow || low())) toEnd(); else pill();
   if (taken) { const s = S.book.shots; if (s.at(-1).id === newest) { if (hadBefore) act(() => target(true))(); } else if (hadBefore) regain = newest; hadBefore = false; scanPane(on, on); }
   if (S.scanner.error && S.scanner.error !== old?.scanner.error) sound(false);
 }
-const restore = (b, id) => { quietly(id); return api(`books/${b}/restore`, { shots: [id] }); };
-// Whatever the scanner takes can be undone, also what it took by itself. The latter is nothing
-// that somebody did, though, so it neither ends a redo nor a message.
-const captured = (b, id) => {
-  const u = { what: () => t('Captured: {what}.', { what: called(id) }), back: () => api(`books/${b}/remove`, { shots: [id] }), again: () => restore(b, id), book: b };
-  if (S.scanner.auto) undone.push(u); else undoable(u.what, u.back, u.again, b);
-};
-const replaced = (b, id, was) => undoable(() => t('Retaken: {what}.', { what: called(id) }), () => restore(b, was), () => restore(b, id), b);
+const restore = (b, shots, order) => { quietly(...shots); return api(`books/${b}/restore`, { shots, order }); };
+const remove = (b, shots, undone = false) => api(`books/${b}/remove`, { shots, undone }); // `undone`: this takes back their capture
+// What it took by itself is nothing that somebody did, so that neither ends a redo nor a message.
+const byScanner = (p, what, back, again) => { if (!p.auto) return undoable(what, back, again, p.book); const u = { what, back, again, book: p.book }; undone.push(u); return u; };
+const captured = p => byScanner(p, () => t('Captured: {what}.', { what: called(p.shot) }), () => remove(p.book, [p.shot], true), is => restore(p.book, [p.shot], is));
+const replaced = p => byScanner(p, () => t('Retaken: {what}.', { what: called(p.shot) }), () => restore(p.book, [p.was]), () => restore(p.book, [p.shot]));
 function announce(s, u) {
   const mine = list.filter(x => x.s.id === s.id), bad = mine.filter(flawed);
   const what = !bad.length ? '' : s.status === 'error' ? trouble(bad[0]) : `${t('Page {n}', { n: span(bad.map(x => x.no)) })}${t(': ')}${flaw(bad)}`;
   if (what) { overlay('⚠ ' + what, 'bad', 4000); sound(false); } else overlay('✓ ' + (nos(s.id) || t('Left out')), '', 1500);
-  tell(what || !u && t('Captured: {what}.', { what: called(s.id) }));
+  const well = t('Captured: {what}.', { what: called(s.id) });
+  if (stage.hidden) tell(what || !u && well); else if (what || !u) toast(what ? '⚠ ' + what : well);
   if (u && undone.includes(u)) offer(said(u), u);
+}
+// A page may have been skipped, which shows only when its number has been read. Say so while the
+// book still lies open near that place.
+const skipped = had => { const x = S.scanner.status === 'on' && list.find(x => x.gap && x.s.id === newest && !x.p.hidden && !x.p.fine); if (!x || had.has(x.key)) return; const m = `${t('Page {n}', { n: x.no })}${t(': ')}${t('Page numbers jump: {from} → {to}', x.gap)}`; overlay('⚠ ' + m, 'bad', 5000); sound(false); tell(m); };
+// Photos from files are looked at when all of them are done.
+const brought = new Map(); let spoilt = [], importing = false;
+function judged() {
+  for (const s of S.book?.shots || []) if (brought.has(s.id) && s.status !== 'queued') { if (s.status === 'error') spoilt.push([s.id, brought.get(s.id)]); brought.delete(s.id); }
+  if (brought.size || importing || !spoilt.length) return;
+  const [id] = spoilt[0], names = spoilt.map(s => s[1]); spoilt = []; sound(false);
+  toast(`${t('{n} {n|photo|photos} failed', { n: names.length })}${t(': ')}${names.slice(0, 3).join(t(', '))}${names.length > 3 ? '…' : ''}`, () => still(id) && open(id + '/0'), t('Check pages'));
 }
 const quietly = (...ids) => ids.forEach(i => { quiet.add(i); known.delete(i); });
 let fading;
@@ -274,21 +306,27 @@ function sound(good) {
 // In a narrow window everything scrolls together. The live picture is on top there, so nothing
 // scrolls by itself.
 const scroller = $('scroll'), narrow = matchMedia('(max-width:860px)');
-function toEnd() { missed.clear(); follow = true; pill(); stick(); if (narrow.matches) $('grid').lastElementChild?.scrollIntoView({ block: 'end' }); }
+function toEnd() { missed.clear(); follow = true; pill(); stick(true); if (narrow.matches) $('grid').lastElementChild?.scrollIntoView({ block: 'end' }); }
+const low = () => scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 120;
 function pill() { const n = list.filter(x => missed.has(x.s.id)).length; $('pill').hidden = !n || sel.size > 0; $('pill').textContent = '↓ ' + t('{n} new {n|page|pages}', { n }); }
 $('pill').onclick = () => { if (keyed) focusKey = list.find(x => missed.has(x.s.id))?.key || focusKey; toEnd(); if (keyed) focusTile(); };
 // Only somebody scrolling up ends the following: not pages coming in below, nor the browser moving
 // up because the pages were lower for a moment.
-let top0 = 0, tall0 = 0;
+let top0 = 0, tall0 = 0, end0 = true;
 // What is in view stays where it is, whatever changes above it.
-const inView = () => { if (follow || narrow.matches) return []; const y = scroller.getBoundingClientRect().top; return [...$('grid').children].map(b => [b, b.getBoundingClientRect()]).filter(([, r]) => r.bottom > y && r.top < innerHeight).map(([b, r]) => [b, r.top]); };
-const hold = seen => { const b = seen.find(([b]) => b.isConnected); if (b) scroller.scrollTop += b[0].getBoundingClientRect().top - b[1]; };
+const inView = any => { if (follow && end0 && !any || narrow.matches) return []; const y = scroller.getBoundingClientRect().top; return [...$('grid').children].map(b => [b, b.getBoundingClientRect()]).filter(([, r]) => r.bottom > y && r.top < innerHeight).map(([b, r]) => [b, r.top, r.top >= y]); };
+// The first that is seen from its top on stays where it is; what is cut off above it may grow.
+const fixed = seen => { const l = seen.filter(([b]) => b.isConnected); return l.find(([, , whole]) => whole) || l[0]; };
+const hold = seen => { const b = fixed(seen); if (b) scroller.scrollTop += b[0].getBoundingClientRect().top - b[1]; };
 // Nothing moves under somebody who is selecting.
 const held = () => picking || sel.size > 0;
-function stick() { if (follow && !narrow.matches && !held()) scroller.scrollTop = scroller.scrollHeight; top0 = scroller.scrollTop; tall0 = scroller.scrollHeight; }
-scroller.onscroll = () => { const y = scroller.scrollTop, tall = scroller.scrollHeight; if (y + scroller.clientHeight > tall - 120) follow = true; else if (y < top0 - 1 && tall === tall0) follow = false; [top0, tall0] = [y, tall]; if (follow && missed.size && !held()) { missed.clear(); pill(); } };
+// Near the end is not at the end: there only more pages move it, or else what one is about to click
+// would run away.
+const noteScroll = () => { [top0, tall0] = [scroller.scrollTop, scroller.scrollHeight]; end0 = tall0 - scroller.clientHeight - top0 < 2; };
+function stick(now) { if ((now || follow && (end0 || scroller.scrollHeight > tall0)) && !narrow.matches && !held()) scroller.scrollTop = scroller.scrollHeight; noteScroll(); }
+scroller.onscroll = () => { const y = scroller.scrollTop, tall = scroller.scrollHeight; if (low()) follow = true; else if (y < top0 - 1 && tall === tall0) follow = false; noteScroll(); if (follow && missed.size && !held()) { missed.clear(); pill(); } };
 new ResizeObserver(() => { fill(); stick(); }).observe(scroller);
-new ResizeObserver(stick).observe($('grid'));
+new ResizeObserver(() => stick()).observe($('grid'));
 
 // Pages, in pairs as they lie in the book
 let picking = false; // whether a click selects, and does not open
@@ -334,24 +372,28 @@ function tile(e, x) {
   im.querySelector('.txt').textContent = src ? '' : t(st === 'error' ? 'Failed' : 'In progress…');
   const notes = [x.p?.hidden && t('Left out'), st === 'queued' && src && t('In progress…'), bad && (st === 'error' || x.s.error ? t('Click to see why') : x.p.blurred ? t('Blurred, please retake') : x.p.covered || x.p.glare ? t('Retake advised') : t('Page numbers jump: {from} → {to}', x.gap))].filter(Boolean);
   const words = [x.no, ...notes].filter(Boolean).join(' · ');
-  if (cap.dataset.now !== words + !!x.s.override) {
-    cap.dataset.now = words + !!x.s.override;
-    cap.replaceChildren(...[bad && icon('warn'), x.p?.hidden && icon('out'), x.s.override && icon('own')].filter(Boolean), words);
+  const own = special(x);
+  if (cap.dataset.now !== words + own) {
+    cap.dataset.now = words + own;
+    cap.replaceChildren(...[bad && icon('warn'), x.p?.hidden && icon('out'), own && icon('own')].filter(Boolean), words);
   }
   const along = !sel.has(x.key) && taking.has(x.s.id); // it goes where the other page of its photo goes
   e.className = 'pg' + (along ? ' with' : '') + (bad ? ' bad' : '') + (x.p?.hidden ? ' out' : '') + (st === 'queued' ? ' busy' : '') + (x.p ? '' : ' wide');
   e.setAttribute('aria-selected', sel.has(x.key)); e.tabIndex = x.key === focusKey ? 0 : -1;
-  e.setAttribute('aria-label', [x.no && t('Page {n}', { n: x.no }), !src && t(st === 'error' ? 'Failed' : 'In progress…'), ...notes, x.s.override && t('own settings'), along && t('moved or removed as well')].filter(Boolean).join(', '));
+  const before = x.no ? 0 : list.slice(0, at(x.key)).findLast(y => y.no)?.no; // it has no number of its own
+  e.setAttribute('aria-label', [x.no && t('Page {n}', { n: x.no }), !src && t(st === 'error' ? 'Failed' : 'In progress…'), ...notes, before && t('after {what}', { what: t('page {n}', { n: before }) }), own && t('own settings'), along && t('moved or removed as well')].filter(Boolean).join(', '));
 }
 const at = key => list.findIndex(x => x.key === key);
 const picks = () => list.filter(x => sel.has(x.key));
+// Whether a page looks otherwise than the book says
+const special = x => { const o = x.s.override, b = S.book.options; return !!o && (['color', 'turn'].some(k => own(o, x.p?.side)[k]) || Object.keys(b).some(k => k !== 'each' && o[k] !== b[k])); };
 function choose(key, how) {
   if (how === 'range' && at(anchor) >= 0) { const [a, b] = [at(anchor), at(key)].sort((p, q) => p - q); sel.clear(); base.forEach(k => sel.add(k)); list.slice(a, b + 1).forEach(x => sel.add(x.key)); }
   else { sel.has(key) ? sel.delete(key) : sel.add(key); anchor = key; base = [...sel]; }
   focusKey = key; grid(); picked();
 }
 const tileOf = key => $('grid').querySelector(`[data-key="${key}"]`);
-function clear() { sel.clear(); anchor = ''; picking = false; follow &&= scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 120; grid(); picked(); }
+function clear() { sel.clear(); anchor = ''; picking = false; follow &&= low(); grid(); picked(); }
 function chooseAll() { for (const x of list) sel.add(x.key); grid(); picked(); }
 // Removing and moving go by whole photos.
 const wantedPages = () => picks().filter(x => x.p && !x.p.hidden); // for the export
@@ -360,7 +402,12 @@ function picked() {
   const p = picks(), n = p.length, shots = new Set(p.map(x => x.s)), whole = list.filter(x => shots.has(x.s)).length;
   if (!list.length) picking = false;
   const open = picking || n > 0;
+  const turned = open !== document.body.classList.contains('picking'), seen = turned ? inView(true) : [];
   document.body.classList.toggle('picking', open); $('picked').hidden = !open; $('pick').setAttribute('aria-pressed', open); pill();
+  if (turned) { // The picture of the last capture makes room, or comes back. The page clicked at stays where it is.
+    $('grid').style.marginTop = ''; hold(seen); const b = fixed(seen);
+    if (open && !picking && b) $('grid').style.marginTop = Math.max(0, b[1] - b[0].getBoundingClientRect().top) + 'px';
+  }
   if (!open) return;
   $('pickedN').textContent = n ? t('{n} selected', { n }) : t('Click the pages you want');
   $('pAll').disabled = n === list.length; $('pMove').disabled = $('pDel').disabled = !n;
@@ -396,29 +443,40 @@ $('size').value = kept.size || 130;
 $('size').oninput = e => { const seen = inView(); kept.size = e.target.value; fill(); hold(seen); };
 $('size').onchange = e => keep('size', e.target.value);
 
-// What can be done to several pages at once; each has its way back.
-const mark = (keys, what, book = bookId) => api(`books/${book}/mark`, { pages: keys, ...what });
-const askHide = async xs => {
-  const b = bookId, hidden = !xs.every(x => x.p.hidden), keys = xs.filter(x => x.p.hidden !== hidden).map(x => x.key);
-  await change(t(hidden ? '{n} {n|page|pages} left out of the export.' : '{n} {n|page|pages} back in the export.', { n: keys.length }), () => mark(keys, { hidden }, b), () => mark(keys, { hidden: !hidden }, b));
+// What can be done to several pages at once; each has its way back. The app says what it really
+// did, or what held before, and that is what an undo sends.
+const mark = (book, what) => api(`books/${book}/mark`, what);
+const named = x => `${x.s.id}/${lies(x)}`; // a page by its place in the photo, which stays the same
+const askHide = xs => {
+  const b = bookId, hidden = !xs.every(x => x.p.hidden), pages = xs.filter(x => x.p.hidden !== hidden).map(named); let was;
+  return () => change(t(hidden ? '{n} {n|page|pages} left out of the export.' : '{n} {n|page|pages} back in the export.', { n: pages.length }), async () => { ({ was } = await mark(b, { pages, hidden })); }, () => mark(b, { was }), false, b);
 };
-const askRemove = async ids => {
-  const b = bookId, n = list.filter(x => ids.includes(x.s.id) && x.p).length, what = ids.length === 1 ? called(ids[0]) : count(n);
-  const back = async () => { quietly(...ids); await api(`books/${b}/restore`, { shots: ids }); if ($('viewer').open && b === bookId) { cur = ids[0]; await refresh(); } };
-  await change(t('Removed: {what}.', { what }), () => api(`books/${b}/remove`, { shots: ids }), back);
+const askRemove = ids => {
+  const b = bookId, n = list.filter(x => ids.includes(x.s.id) && x.p).length, what = ids.length === 1 ? called(ids[0]) : count(n); let went;
+  const back = async was => { await restore(b, went, was); if ($('viewer').open && b === bookId) { cur = went[0]; await refresh(); } };
+  return () => change(t('Removed: {what}.', { what }), async () => { ({ shots: went } = await remove(b, ids)); }, back, false, b);
 };
-const askOrder = async (ids, moved) => {
-  const b = bookId, old = S.book.shots.map(s => s.id), put = shots => api(`books/${b}/order`, { shots });
-  await change(() => t('Moved. Now {what}.', { what: moved.length > 1 ? t('pages {n}', { n: span(list.filter(x => moved.includes(x.s.id)).map(x => x.no)) || '–' }) : called(moved[0]) }), () => put(ids), () => put(old));
-  if (!$('viewer').open && !narrow.matches) cards.get(moved[0])?.scrollIntoView({ block: 'nearest' });
+// Where to is worked out from the order there is then: `place` finds it among the others.
+const askOrder = (ids, place) => {
+  const b = bookId, put = shots => api(`books/${b}/order`, { shots });
+  return async () => {
+    if (b !== bookId) return;
+    const old = S.book.shots.map(s => s.id), moved = old.filter(i => ids.some(k => still(k)?.id === i)), rest = old.filter(i => !moved.includes(i)), i = place(rest, old), next = [...rest.slice(0, i), ...moved, ...rest.slice(i)];
+    if (!moved.length || i < 0 || i > rest.length) return;
+    const now = m => () => t(m, { what: moved.length > 1 ? t('pages {n}', { n: span(list.filter(x => moved.includes(x.s.id)).map(x => x.no)) || '–' }) : called(moved[0]) });
+    if (next.join() === old.join()) return toast(now('Moved. Now {what}.')());
+    await change(now('Moved. Now {what}.'), () => put(next), () => put(old), false, b, now('Moved back. Now {what}.'));
+    if (!$('viewer').open && !narrow.matches) cards.get(moved[0])?.scrollIntoView({ block: 'nearest' });
+  };
 };
+const nextTo = (to, side) => rest => { const i = rest.indexOf(still(to)?.id); return i < 0 ? i : i + (side > 0); };
 const barred = () => document.documentElement.style.setProperty('--bar', $('picked').offsetHeight + 'px'); // messages stay above it
 new ResizeObserver(barred).observe($('picked'));
 $('pNone').onclick = clear; $('pAll').onclick = chooseAll;
 $('pick').onclick = () => { if (picking || sel.size) return clear(); picking = true; picked(); };
 $('pExport').onclick = () => exportPanel(true);
-$('pHide').onclick = doing(async () => { const xs = picks().filter(x => x.p); clear(); await askHide(xs); });
-$('pDel').onclick = doing(async () => { const ids = shotsPicked(); clear(); await askRemove(ids); });
+$('pHide').onclick = doing(() => { const xs = picks().filter(x => x.p); clear(); return xs.length && askHide(xs); });
+$('pDel').onclick = doing(() => { const ids = shotsPicked(); clear(); return ids.length && askRemove(ids); });
 $('pMove').onclick = () => {
   $('moveList').replaceChildren(...S.books.filter(b => b.id !== bookId).map(b => bookRow(b, () => transfer(b.id, b.title))));
   $('moverName').textContent = t('Move {what}', { what: count(list.filter(x => taking.has(x.s.id)).length) });
@@ -427,31 +485,37 @@ $('pMove').onclick = () => {
 // What is said below the field. A photo with two pages stays whole: what follows its first page
 // follows the second one, too.
 const moveNote = wrong => {
-  const v = $('moveAfter').value, x = list.find(x => x.no === +v), last = x ? Math.max(...list.filter(y => y.s === x.s).map(y => y.no)) : 0, m = wrong || (last > +v ? t('Pages {n} are on one photo, so this goes after page {last}.', { n: nos(x.s.id), last }) : '');
+  const v = $('moveAfter').value, x = +v > 0 && list.find(x => x.no === +v), last = x ? Math.max(...list.filter(y => y.s === x.s).map(y => y.no)) : 0, m = wrong || (last > +v ? t('Pages {n} are on one photo, so this goes after page {last}.', { n: nos(x.s.id), last }) : '');
   $('moveNote').textContent = m; $('moveNote').hidden = !m; $('moveNote').classList.toggle('flag', !!wrong); $('moveAfter').setAttribute('aria-invalid', !!wrong); $('moveGo').disabled = v === '';
 };
 $('moveAfter').oninput = () => moveNote();
-$('moveHere').onsubmit = act(async e => { // the photo of the page named, and all others behind it
+$('moveHere').onsubmit = doing(e => { // the photo of the page named, and all others behind it
   e.preventDefault(); if ($('moveAfter').value === '') return;
-  const n = +$('moveAfter').value, ids = shotsPicked(), to = list.find(x => x.no === n)?.s.id, rest = S.book.shots.map(s => s.id).filter(i => !ids.includes(i));
+  const n = +$('moveAfter').value, ids = shotsPicked(), to = n > 0 ? list.find(x => x.no === n)?.s.id : undefined;
   const wrong = n && !to ? t('There is no page {n}.', { n }) : ids.includes(to) ? t('Page {n} is one of those to be moved.', { n }) : '';
   if (wrong) { moveNote(wrong); tell(wrong); $('moveAfter').select(); return; }
-  const i = rest.indexOf(to) + 1; $('mover').close(); clear(); await inTurn(() => askOrder([...rest.slice(0, i), ...ids, ...rest.slice(i)], ids));
+  $('mover').close(); clear(); return askOrder(ids, to ? nextTo(to, 1) : () => 0);
 });
-$('moveFirst').onclick = doing(async () => { $('mover').close(); const ids = shotsPicked(); clear(); await askOrder([...ids, ...S.book.shots.map(s => s.id).filter(i => !ids.includes(i))], ids); });
-$('moveNew').onsubmit = act(e => { e.preventDefault(); return transfer('', $('moveTitle').value.trim()); });
-const transfer = (to, title) => inTurn(async () => {
-  const from = bookId, ids = shotsPicked(), n = list.filter(x => ids.includes(x.s.id) && x.p).length;
-  const r = await api(`books/${from}/transfer`, { shots: ids, to, title });
-  $('mover').close(); clear(); await refresh();
-  const m = t('Moved {what} to “{book}”.', { what: count(n), book: S.books.find(b => b.id === r.id)?.title || title });
-  offer(m, undoable(m, async () => {
-    quietly(...ids); await api(`books/${r.id}/transfer`, { shots: ids, to: from, at: r.at });
-    if (bookId === r.id) await openBook(from);
-    if (!to) await toss(r.id).catch(() => {}); // unless there is more in it by now
-  }, async () => { if (!to) await api(`books/${r.id}/untrash`, {}).catch(() => {}); await api(`books/${from}/transfer`, { shots: ids, to: r.id }); }, from));
-});
-// Takes a book away again that was made for something, if nothing is in it
+$('moveFirst').onclick = doing(() => { $('mover').close(); const ids = shotsPicked(); clear(); return askOrder(ids, () => 0); });
+$('moveNew').onsubmit = doing(e => { e.preventDefault(); return transfer('', $('moveTitle').value.trim()); });
+const transfer = (to, title) => {
+  const from = bookId, ids = shotsPicked(); let into = to, went = ids;
+  const go = async () => { const r = await api(`books/${from}/transfer`, { shots: went, to: into, title }); [into, went] = [r.id, r.shots]; return r.pages; };
+  return ids.length && (async () => {
+    const was = order(), n = await go();
+    $('mover').close(); clear(); await refresh();
+    const book = S.books.find(b => b.id === into)?.title || title, m = t('Moved {what} to “{book}”.', { what: count(n), book });
+    const u = undoable(m, async () => {
+      quietly(...went); const all = went.length; went = (await api(`books/${into}/transfer`, { shots: went, to: from, order: was })).shots;
+      u.undid = went.length < all && (() => t('Not all of them were in “{book}” any more. Moved back: {what}.', { book, what: count(list.filter(x => went.includes(x.s.id)).length) }));
+      if (bookId === into) await openBook(from);
+      if (!to) await toss(into).catch(() => {}); // unless there is more in it by now
+    }, async () => { if (!to) await api(`books/${into}/untrash`, {}).catch(() => {}); await go(); }, from);
+    offer(m, u);
+  });
+};
+// Takes a book away again that was made for something, if nothing is in it, also not among the
+// removed pages. Photos whose capture was undone do not count: they come back with it.
 const toss = id => api(`books/${id}/trash`, { empty: true });
 // Fills a list anew. The focus stays at the same place in it.
 const renew = (box, rows, what) => {
@@ -463,11 +527,11 @@ function goneList() {
   const out = [...S.book?.removed || []].reverse(); if (!out.length) return $('gone').close();
   // Where it was, by what is there now
   const place = r => { const next = beyond(r.shot.id, 'before'), last = beyond(r.shot.id, 'after'); return next && nos(next.id) ? t('before {what}', { what: called(next.id) }) : last && nos(last.id) ? t('after {what}', { what: called(last.id) }) : ''; };
-  const now = out.map(r => r.shot.id + place(r)).join(); if ($('goneList').dataset.now === now) return; $('goneList').dataset.now = now;
+  const now = out.map(r => r.shot.id + !!r.undone + place(r)).join(); if ($('goneList').dataset.now === now) return; $('goneList').dataset.now = now;
   renew($('goneList'), out.map((r, k) => {
     const s = r.shot, d = el('div'), i = el('img'), b = el('button', '', t('Put back')), when = new Date(s.added).toLocaleString(lang, { dateStyle: 'short', timeStyle: 'short' }); i.alt = ''; i.loading = 'lazy'; i.src = `/removed/${bookId}/${s.id}`;
     b.setAttribute('aria-label', [`${t('Put back')} ${k + 1}/${out.length}`, count(s.pages.length || 1), place(r), when].filter(Boolean).join(t(', ')));
-    b.onclick = doing(() => { const b = bookId; return change(() => t('Put back: {what}.', { what: called(s.id) }), () => restore(b, s.id), () => api(`books/${b}/remove`, { shots: [s.id] })); });
+    b.onclick = doing(() => { const b = bookId, undone = r.undone; return () => still(s.id) ? null : change(() => t('Put back: {what}.', { what: called(s.id) }), is => restore(b, [s.id], is), () => remove(b, [s.id], undone), false, b); });
     d.append(i, el('span', 'dim small', [count(s.pages.length || 1), place(r), when].filter(Boolean).join(' · ')), b); return d;
   }), 'button');
 }
@@ -484,17 +548,16 @@ addEventListener('dragover', e => {
   else if (e.dataTransfer.types.includes('Files')) document.body.classList.add('drop');
 });
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
-addEventListener('drop', act(async e => {
+addEventListener('drop', doing(e => {
   e.preventDefault(); document.body.classList.remove('drop');
-  if (!carried) { if (e.dataTransfer.files.length) await importFiles(e.dataTransfer.files); return; }
+  const files = e.dataTransfer.files; if (!carried) { if (files.length) act(() => importFiles(files))(); return; }
   if (!spot) return;
-  const [to, side] = spot, ids = carried, rest = S.book.shots.map(s => s.id).filter(i => !carried.includes(i)), i = rest.indexOf(to) + (side > 0), moved = [...rest.slice(0, i), ...carried, ...rest.slice(i)];
-  await inTurn(() => askOrder(moved, ids));
+  return askOrder(carried, nextTo(...spot));
 }));
 
 // Viewer: the pages of one photo side by side
 let cur = '', curAt = 0, photo = false, Z = 1, scale = 1;
-let part = { of: '', side: '' }; // whether a new look is for both pages or that at one side
+let part = { of: '', half: '' }; // whether a new look is for both pages or that in one half of the photo
 const wrap = $('vWrap'), sheet = $('vMove');
 const mine = () => list.filter(x => x.s.id === cur);
 // Whoever looks at pages may move the book: automatic capture waits until the viewer is closed.
@@ -510,11 +573,11 @@ function view() {
     const all = S.book?.shots || []; cur = (all.find(s => s.under?.includes(cur)) || all[Math.min(curAt, all.length - 1)])?.id; xs = mine();
     if (!xs.length) return $('viewer').close();
   }
-  if (part.of !== cur || xs.length < 2) part = { of: cur, side: '' };
+  if (part.of !== cur || xs.length < 2) part = { of: cur, half: '' };
   const s = xs[0].s, ix = curAt = S.book.shots.indexOf(s), last = S.book.shots.length - 1, o = s.override || S.book.options, seen = rtl(s) ? [...xs].reverse() : xs, bare = !xs[0].p || s.made < 0, both = photo || bare;
   const n = nos(s.id), swap = S.book.options.swapLR;
   $('vPos').textContent = !n ? (s.status === 'done' ? t('Left out') : t('Photo {n} of {all}', { n: ix + 1, all: last + 1 })) : t(/–/.test(n) ? 'Pages {n} of {all}' : 'Page {n} of {all}', { n, all: total });
-  if (heard !== cur) { heard = cur; tell([$('vPos').textContent, ...xs.filter(flawed).map(x => (x.no ? t('Page {n}', { n: x.no }) + t(': ') : '') + trouble(x))].join(t(', '))); }
+  if (heard !== cur) { heard = cur; tell([$('vPos').textContent, ...xs.filter(flawed).map(x => (x.no ? t('Page {n}', { n: x.no }) + t(': ') : '') + trouble(x))].join(t(', ')), 'place'); }
   $('vHold').textContent = wanted && S.scanner.status === 'on' ? t('Automatic capture goes on when this is closed.') : '';
   // The arrows point the way the book runs, as the keys do.
   $('vPrev').disabled = ix === (swap ? last : 0); $('vNext').disabled = ix === (swap ? 0 : last);
@@ -538,13 +601,13 @@ function view() {
   $('vCompare').setAttribute('aria-pressed', photo); $('vCompare').disabled = bare;
   $('vFlag').hidden = !toCheck.some(x => x.s.id !== cur);
   $('vScope').hidden = bare || xs.length < 2;
-  if (xs.length > 1) seen.forEach((x, k) => { const b = $('vScope').children[k + 1]; b.dataset.v = x.p.side; b.textContent = x.no ? t('Page {n}', { n: x.no }) : t(k ? 'Right page' : 'Left page'); });
-  press($('vScope'), part.side);
-  $('vOwn').hidden = !s.override; $('vUp').disabled = ix === 0; $('vDown').disabled = ix === last;
+  if (xs.length > 1) seen.forEach((x, k) => { const b = $('vScope').children[k + 1]; b.dataset.v = lies(x); b.textContent = x.no ? t('Page {n}', { n: x.no }) : t(k ? 'Right page' : 'Left page'); });
+  press($('vScope'), part.half);
+  $('vOwn').classList.toggle('off', !s.override); $('vOwn').disabled = !s.override; $('vUp').disabled = ix === 0; $('vDown').disabled = ix === last;
   for (const b of [$('vRe'), $('vIns')]) b.title = S.scanner.status === 'on' ? '' : t('The scanner is connected first.');
   $('vDel').textContent = t(xs.length > 1 ? 'Remove both pages' : 'Remove');
   $('vRe').classList.toggle('primary', xs.some(x => flawed(x) && (!x.p || x.p.blurred || x.p.covered || x.p.glare)));
-  const looks = new Set(xs.filter(x => !part.side || x.p?.side === part.side).map(colorOf)); press($('vColor'), looks.size === 1 ? [...looks][0] : '');
+  const looks = new Set(xs.filter(x => !part.half || lies(x) === part.half).map(colorOf)); press($('vColor'), looks.size === 1 ? [...looks][0] : '');
 }
 // What the page at one side has for itself
 const own = (o, side) => o.each?.[side === 'L' ? 0 : side === 'R' ? 1 : 2] || {};
@@ -569,10 +632,13 @@ function captions(xs, wrong) {
     for (const b of [fine, out]) b.setAttribute('aria-label', b.textContent + t(', ') + name.textContent);
   });
 }
-async function isFine(x) {
-  const b = bookId;
-  await change(t('No longer marked.'), () => mark([x.key], { fine: true }, b), async () => { cur = x.s.id; await mark([x.key], { fine: false }, b); });
-  if (cur === x.s.id && !mine().some(flawed)) nextFlag();
+function isFine(x) {
+  const b = bookId, id = x.s.id; let was;
+  return async () => {
+    await change(t('No longer marked.'), async () => { ({ was } = await mark(b, { pages: [named(x)], fine: true })); }, async () => { await mark(b, { was }); if (b === bookId) cur = id; }, false, b);
+    if (cur === id && !mine().some(flawed)) nextFlag();
+    if (keyed) ([...$('vCaps').children].map(d => d.children[2]).find(usable) || wrap).focus({ focusVisible: true });
+  };
 }
 // Beside the photo, both are enlarged around the same place. Each page brings a grid of places with
 // it that says where they are in the photo.
@@ -638,27 +704,39 @@ const compare = () => { // enlarged, it goes on where one looks
   photo = !photo; view();
   if (Z > 1 && !photo && sheet.children[eye.k]) { const q = sheet.children[eye.k].getBoundingClientRect(); wrap.scrollLeft += q.left + eye.u * q.width - x; wrap.scrollTop += q.top + eye.v * q.height - y; }
 };
-// Gives a photo a look of its own; none: that of the book.
-const wear = (book, shot, options) => api(`books/${book}/options`, { shot, ...(options && { options }) });
 // Ways to change it: of the page at one side, or of the whole photo
 const paint = c => (o, one) => { if (one && c !== o.color) one.color = c; else if (one) delete one.color; else { o.color = c; for (const x of o.each) delete x.color; } };
-const quarter = (o, one) => { const x = one || o; x.turn = ((x.turn || 0) + 90) % 360; };
-// The same for everything that is selected
-const restyleAll = (what, make) => {
-  const b = bookId, xs = picks().filter(x => x.p), todo = S.book.shots.filter(s => xs.some(x => x.s === s)).map(s => {
-    const o = structuredClone(s.override || S.book.options), mine = xs.filter(x => x.s === s); o.each ??= [{}, {}];
-    if (mine.length === s.pages.length) make?.(o, null); else for (const x of mine) make?.(o, own(o, x.p.side));
-    return [s.id, make && o, s.override];
-  });
-  const put = k => async () => { for (const look of todo) await wear(b, look[0], look[k]); };
-  return change(t(what, { what: count(xs.length) }), put(1), put(2), true, b);
+// A photo that is upside down has its pages the other way round as well: what is the left one now
+// was the right one, and takes its own look along.
+const turnTo = (o, by) => { const r = S.book.options.rotate, over = by === 180; if ((o.rotate !== r) !== over) o.each.reverse(); o.rotate = over ? (r + 180) % 360 : r; o.turn = over ? 0 : by; };
+const turnedBy = o => (o.turn + o.rotate - S.book.options.rotate + 360) % 360;
+const quarter = (o, one) => {
+  if (!one) return turnTo(o, (turnedBy(o) + 90) % 360);
+  one.turn = ((one.turn || 0) + 90) % 360;
+  const [a, b] = o.each.map(e => e.turn || 0); if (a !== b) return;
+  o.each.forEach(e => delete e.turn); turnTo(o, (turnedBy(o) + a) % 360); // each was turned like the other
 };
-const restyle = (what, quiet, make) => {
-  const b = bookId, s = mine()[0].s, old = s.override, o = structuredClone(old || S.book.options), side = part.side; o.each ??= [{}, {}];
-  const mineOnly = side && list.find(x => x.s === s && x.p?.side === side);
-  make?.(o, side ? own(o, side) : null);
-  return change(t(what, { what: mineOnly?.no ? t('page {n}', { n: mineOnly.no }) : called(s.id) }), () => wear(b, s.id, make && o), () => wear(b, s.id, old), quiet, b);
+// The side at which this half of the photo is shown
+const sideIn = (o, half) => (half === 'R') !== (o.rotate >= 180) ? 'R' : 'L';
+// Changes how these pages look, starting from what they look like when it is their turn.
+const restyle = (xs, name, what, quiet, make) => {
+  const b = bookId, halves = new Map(); for (const x of xs) halves.set(x.s, [...halves.get(x.s) || [], lies(x)]);
+  return () => {
+    const looks = [];
+    for (const [{ id, pages }, at] of halves) {
+      const s = b === bookId && still(id); if (!s) continue;
+      const o = structuredClone(s.override || S.book.options); o.each ??= [{}, {}];
+      if (at.length === pages.length) make?.(o, null); else make?.(o, own(o, sideIn(o, at[0])));
+      if (!o.each.some(e => Object.keys(e).length)) delete o.each;
+      if (make ? JSON.stringify(o) !== JSON.stringify(s.override || S.book.options) : s.override) looks.push({ shot: s.id, ...(make && { options: o }) });
+    }
+    return looks.length && setLooks(b, t(what, { what: name }), { own: looks }, quiet);
+  };
 };
+// What held before comes back as an answer, and is what the next undo or redo sends.
+const setLooks = (book, m, looks, quiet) => { const set = async () => { ({ was: looks } = await api(`books/${book}/options`, looks)); }; return change(m, set, set, quiet, book); };
+const restyleAll = (what, make) => { const xs = picks().filter(x => x.p); return restyle(xs, count(xs.length), what, true, make); };
+const restyleOne = (what, quiet, make) => { const x = part.half && mine().find(x => lies(x) === part.half); return restyle(x ? [x] : mine(), x?.no ? t('page {n}', { n: x.no }) : called(cur), what, quiet, make); };
 $('warnGo').onclick = () => toCheck[0] && open(toCheck[0].key);
 $('vPrev').onclick = () => step(S.book.options.swapLR ? 1 : -1); $('vNext').onclick = () => step(S.book.options.swapLR ? -1 : 1); $('vClose').onclick = () => $('viewer').close(); $('vFlag').onclick = nextFlag; $('vCompare').onclick = compare;
 $('vIn').onclick = () => enlarge(Z * 1.5); $('vOut').onclick = () => enlarge(Z / 1.5); $('vFit').onclick = () => enlarge(1);
@@ -675,15 +753,15 @@ wrap.onpointermove = e => { if (!pan) return; const dx = e.clientX - pan.x, dy =
 wrap.onpointerup = e => { const p = pan; pan = null; wrap.classList.remove('drag'); if (p && !p.far) enlarge(Z > 1 ? 1 : 2.5, e.clientX, e.clientY); };
 wrap.onpointercancel = () => { pan = null; wrap.classList.remove('drag'); };
 wrap.addEventListener('wheel', e => { if (!e.ctrlKey && !e.metaKey) { if (wrap.classList.contains('linked')) { e.preventDefault(); shove({ ...eye }, -e.deltaX, -e.deltaY); } return; } e.preventDefault(); enlarge(Z * Math.exp(-e.deltaY / 100), e.clientX, e.clientY); }, { passive: false });
-$('vScope').onclick = e => { if (e.target.dataset.v !== undefined) { part.side = e.target.dataset.v; view(); } };
-$('vRot').onclick = doing(() => restyle('Turned: {what}.', false, quarter));
-$('vColor').onclick = doing(e => { const c = e.target.dataset.v; return c && restyle('Colors changed: {what}.', true, paint(c)); });
+$('vScope').onclick = e => { if (e.target.dataset.v !== undefined) { part.half = e.target.dataset.v; view(); } };
+$('vRot').onclick = doing(() => restyleOne('Turned: {what}.', false, quarter));
+$('vColor').onclick = doing(e => { const c = e.target.dataset.v; return c && restyleOne('Colors changed: {what}.', true, paint(c)); });
 $('lColor').onclick = doing(e => { const c = e.target.dataset.v; return c && restyleAll('Colors changed: {what}.', paint(c)); });
 $('lRot').onclick = doing(() => restyleAll('Turned: {what}.', quarter)); $('lOwn').onclick = doing(() => restyleAll('Settings of the book used: {what}.'));
-$('vOwn').onclick = doing(() => restyle('Settings of the book used: {what}.', false));
-const shift = d => doing(async () => { const ids = S.book.shots.map(s => s.id), i = ids.indexOf(cur); if (!ids[i + d]) return; [ids[i], ids[i + d]] = [ids[i + d], ids[i]]; await askOrder(ids, [cur]); });
+$('vOwn').onclick = doing(() => restyleOne('Settings of the book used: {what}.', false));
+const shift = d => doing(() => { const id = cur; return askOrder([id], (_, old) => old.indexOf(still(id)?.id) + d); });
 $('vUp').onclick = shift(-1); $('vDown').onclick = shift(1);
-$('vDel').onclick = doing(async () => { const ids = S.book.shots.map(s => s.id), i = ids.indexOf(cur), id = cur; cur = ids[i + 1] || ids[i - 1] || ''; await askRemove([id]); });
+$('vDel').onclick = doing(() => { const ids = S.book.shots.map(s => s.id), i = ids.indexOf(cur), run = askRemove([cur]); if (ids.length > 1) { cur = ids[i + 1] || ids[i - 1]; view(); } return run; });
 let hadBefore = false, regain = ''; // automatic capture waits while a page is taken again, and until the book is back where it was
 // Who wants a photo wants the scanner, too.
 const online = async () => {
@@ -692,15 +770,19 @@ const online = async () => {
   for (let i = 1; S.scanner.status === 'connecting' && i < 1200; i++) { await new Promise(f => setTimeout(f, 100)); if (i % 10 === 0) await refresh(); }
   return S.scanner.status === 'on';
 };
-const retake = act(async id => { if (!await online()) return; await landed(); hadBefore ||= wanted; regain = added = slot = before = ''; await target(false, id); });
+// Where the next thing to do is to press Space, that has to take the photo.
+const toShutter = () => { if (keyed && S.scanner.status === 'on' && !$('shoot').disabled) $('shoot').focus({ focusVisible: true }); };
+const retake = act(async id => { const b = bookId; if (!await online()) return; await landed(); if (b !== bookId) return; hadBefore ||= wanted; regain = added = slot = before = ''; await target(false, id); toShutter(); });
 $('vRe').onclick = () => { const id = cur; $('viewer').close(); retake(id); };
 // A place that was forgotten: the next photo goes in before this one, and only that one. Whoever
 // turned on would otherwise have the rest of the book in the middle.
 let before = '', slot = '', added = ''; // what the scanner is told, what is waited for, and what came
-const insert = act(async id => { if (!await online()) return; await landed(); hadBefore ||= wanted; regain = added = ''; before = slot = id; follow = false; await target(false); });
+const insert = act(async id => { const b = bookId; if (!await online()) return; await landed(); if (b !== bookId) return; hadBefore ||= wanted; regain = added = ''; before = slot = id; follow = false; await target(false); toShutter(); });
 $('vIns').onclick = () => { const id = cur; $('viewer').close(); insert(id); };
 $('another').onclick = () => { const s = S.book.shots, id = s[s.findIndex(x => x.id === added) + 1]?.id; hadBefore ||= !!regain; if (id) insert(id); };
 const over = act(async () => { // cancelled, or done
+  if (S.scanner.taking) { await landed(); await refresh(); } // that photo was still for it
+  if (S.scanner.retake || slot) tell(t('Cancelled.'));
   const on = hadBefore || !!regain, end = !S.scanner.retake && !!(slot || added); hadBefore = false; regain = added = slot = before = '';
   await target(on); if (end && !narrow.matches) toEnd();
 });
@@ -728,7 +810,7 @@ function scanPane(on, was) {
   // The bar below the picture: what the next photo is for, or what went wrong.
   const wrong = on && !armed && c.error, ahead = b && c.before && c.book === b.id && b.shots.find(s => s.id === c.before || s.under?.includes(c.before));
   const has = id => b?.shots.some(s => s.id === id);
-  if (c.auto || !has(regain)) regain = '';
+  if (c.auto) regain = '';
   if (c.auto || !has(added) || armed || ahead) added = '';
   if (!asking) before = ahead ? c.before : '';
   const bar = wrong || armed || ahead || added || regain, waits = armed || ahead, back = regain && t('Go back to where you stopped, then switch automatic capture on.');
@@ -737,14 +819,14 @@ function scanPane(on, was) {
   const m = !on ? '' : wrong ? say(c.error) + (c.unsaved ? t(' ') + t('{n} {n|photo waits|photos wait} in memory until there is room.', { n: c.unsaved }) : '')
     : armed ? t('Retaking {what}. Open the book at this place, then press Space.', { what: called(armed) })
     : ahead ? t('The next photo goes in before {what}. Open the book at the place that is missing, then press Space.', { what: called(ahead.id) })
-    : added ? t('Put in: {what}.', { what: called(added) }) + (back && t(' ') + back)
-    : regain ? t('Retaken: {what}.', { what: called(regain) }) + t(' ') + back : '';
+    : added ? t('Put in: {what}.', { what: called(added) }) + t(' ') + (back || t('The next photo goes to the end of the book.'))
+    : regain ? (has(regain) ? t('Retaken: {what}.', { what: called(regain) }) + t(' ') : '') + back : '';
   // What was captured has been said already.
   if ($('armedMsg').textContent !== m) { $('armedMsg').textContent = m; if (stage.hidden) tell(wrong || waits ? m : back); }
   const place = $('armed').hidden || wrong ? [] : list.filter(x => x.s.id === (armed || ahead?.id || added || regain)), pics = place.map(x => x.p && url(x, 'thumb') || `/raw/${b.id}/${x.s.id}`);
   if ($('armedPics').dataset.now !== pics.join()) { $('armedPics').dataset.now = pics.join(); $('armedPics').replaceChildren(...(place.length && rtl(place[0].s) ? [...pics].reverse() : pics).map(u => { const i = el('img'); i.alt = ''; i.src = u; return i; })); }
   if (!asking && stage.hidden && !looking) wanted = c.auto;
-  $('auto').checked = c.auto; $('auto').disabled = !on || !!armed; $('view').classList.toggle('auto', on && c.auto);
+  $('auto').checked = c.auto; $('auto').disabled = !on || !!waits; $('view').classList.toggle('auto', on && c.auto);
   $('shoot').disabled = !on; $('shoot').title = on ? '' : t('The scanner is not connected.'); $('sShoot').disabled = !on;
   $('shootName').textContent = t(armed ? 'Retake' : c.auto ? 'Capture now' : 'Capture');
   if (c.taking) { begun = true; overlay(t('Hold still…'), 'hold', 15000); } else if ($('shot').className === 'hold' && begun) $('shot').hidden = true;
@@ -801,15 +883,16 @@ async function stream() {
 let wanted = false, asking = 0, turnstile = Promise.resolve();
 const target = (auto, retake = '') => {
   wanted = auto; asking++;
-  const p = turnstile.then(() => api('scanner/target', { book: bookId, auto: auto && !looking, replace: retake, before })).finally(() => asking--);
-  turnstile = p.catch(() => {});
-  return p;
+  return inLine('target', { book: bookId, auto: auto && !looking, replace: retake, before }).finally(() => asking--);
 };
-const shoot = act(async () => { S.scanner.taking = true; try { await api('scanner/shoot', { book: bookId, replace: S.scanner.retake }); } finally { poke(); } });
+const inLine = (what, body) => { const p = turnstile.then(() => api('scanner/' + what, body)); turnstile = p.catch(() => {}); return p; };
+// What the photo is for has been said before: the page to be taken again, or the place it goes to.
+const shoot = act(async () => { S.scanner.taking = true; try { await inLine('shoot', { book: bookId }); } finally { poke(); } });
 // Reached by the keys, the shutter has the focus once there is one.
 let joining = false;
 const connect = act(async () => { left = false; settle(); await target(wanted); await api('scanner/connect', {}); });
-$('shoot').onclick = shoot; $('connect').onclick = $('viewGo').onclick = act(async () => { const by = keyed; await connect(); await refresh(); if (!by) return; joining = S.scanner.status === 'connecting'; if (joining) $('scan').focus({ focusVisible: false }); else if (S.scanner.status === 'on') $('shoot').focus({ focusVisible: true }); });
+const join = act(async () => { const by = keyed; await connect(); await refresh(); if (!by) return; joining = S.scanner.status === 'connecting'; if (joining) $('scan').focus({ focusVisible: false }); else toShutter(); });
+$('shoot').onclick = shoot; $('connect').onclick = $('viewGo').onclick = join;
 $('unplug').onclick = act(async () => { left = true; if (S.scanner.status === 'on') await api('scanner/disconnect', {}); else await refresh(); });
 $('auto').onchange = act(e => target(e.target.checked));
 $('disarm').onclick = over;
@@ -840,6 +923,7 @@ function zoom(k, x = 0, y = 0) { // around a point that stays where it is
   const z = Math.max(1, Math.min(8, V.z * k)); k = z / V.z;
   V.x = x - (x - V.x) * k; V.y = y - (y - V.y) * k; V.z = z; fit();
 }
+const slide = (x, y) => { V.x += x * stage.clientWidth / 8; V.y += y * stage.clientHeight / 8; fit(); };
 function turn() { V.a = (V.a + 90) % 360; keep('turn', String(V.a)); [V.x, V.y] = [-V.y, V.x]; fit(); }
 function freeze(on) { frozen = on; $('sFreeze').setAttribute('aria-pressed', on); $('sHold').hidden = !on; }
 function draw(c) {
@@ -850,7 +934,7 @@ function wake() { stage.classList.remove('idle'); clearTimeout(idle); idle = set
 const behind = on => { for (const e of document.querySelectorAll('header,main')) e.inert = on; };
 $('project').onclick = act(async () => {
   V.z = 1; V.x = V.y = 0; shape = '';
-  $('sImg').src = ''; stage.hidden = false; seat(); behind(true); wake(); $('sClose').focus({ focusVisible: keyed });
+  $('sImg').src = ''; stage.hidden = false; seat(); behind(true); wake(); $('sFreeze').focus({ focusVisible: keyed });
   looking = true; await target(wanted, S.scanner.retake); // moving things under the camera must not fill the book
 });
 function leave() {
@@ -863,7 +947,8 @@ $('sRot').onclick = turn; $('sIn').onclick = () => zoom(1.25); $('sOut').onclick
 $('sFreeze').onclick = () => freeze(!frozen); $('sPen').onclick = () => draw(pen ? '' : '#e5281f'); $('sFull').onclick = full; $('sClose').onclick = leave;
 // Whoever comes to the front has the scanner.
 addEventListener('focus', () => { if (S && bookId && S.scanner.status === 'on' && S.scanner.book !== bookId && !asking) act(() => target(wanted))(); });
-$('sShoot').onclick = act(async () => { await api('scanner/shoot', { book: bookId, replace: S.scanner.retake }); toast(t('Captured.')); });
+// What is on the screen is what is kept, so a frozen picture goes on first.
+$('sShoot').onclick = act(async () => { freeze(false); toast(t('Hold still…')); await api('scanner/shoot', { book: bookId, replace: S.scanner.retake }); });
 $('sUndo').onclick = () => $('sInk').lastChild?.remove(); $('sClear').onclick = () => $('sInk').replaceChildren();
 for (const b of $('sInks').querySelectorAll('[data-ink]')) { b.style.setProperty('--c', b.dataset.ink); b.onclick = () => draw(b.dataset.ink); }
 stage.onwheel = e => { e.preventDefault(); wake(); zoom(Math.exp(-e.deltaY / (e.ctrlKey ? 100 : 400)), ...mid(e)); };
@@ -905,11 +990,10 @@ function panel(btn, box) {
   box.addEventListener('focusout', e => { const to = e.relatedTarget; if (to && !box.contains(to) && to !== btn) shut(); });
 }
 panel($('optsBtn'), $('opts')); panel($('gear'), $('prefs')); panel($('pLook'), $('looks'));
-function setOpt(ch) {
-  const b = bookId, old = S.book.options, o = { ...old }, set = options => api(`books/${b}/options`, { options }), had = S.book.shots.filter(s => s.override).map(s => [s.id, s.override]); ch(o);
-  // A photo whose own look became that of the book has it again after an undo.
-  return change(t('Book settings changed.'), () => set(o), async () => { await set(old); for (const [id, look] of had) await wear(b, id, look); }, true);
-}
+const setOpt = ch => {
+  const b = bookId;
+  return () => { if (b !== bookId) return; const o = { ...S.book.options }; ch(o); if (JSON.stringify(o) !== JSON.stringify(S.book.options)) return setLooks(b, t('Book settings changed.'), { options: o }, true); };
+};
 for (const s of all('#opts .seg')) s.onclick = doing(e => e.target.dataset.v && setOpt(o => o[s.dataset.key] = e.target.dataset.v));
 for (const i of all('[data-opt]')) i.onchange = () => { const on = i.checked; doing(() => setOpt(o => o[i.dataset.opt] = on))(); };
 $('rot').onclick = doing(() => setOpt(o => o.rotate = (o.rotate + 90) % 360));
@@ -919,45 +1003,53 @@ $('lang').value = lang; $('lang').onchange = async e => { await keep('lang', e.t
 
 // Books
 // Space writes into the title now. Whoever looks at the book has to hear that no photo is taken.
-$('title').onfocus = () => { if (S.scanner.status === 'on') overlay(t('You are typing the title. Press Enter to go back to capturing.'), 'typing', 0); };
+let fresh = false; // a title nobody has given yet is replaced as a whole
+$('title').onclick = () => { if (fresh) $('title').select(); fresh = false; };
+$('title').onfocus = () => { fresh = /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test($('title').value); if (fresh && keyed) $('title').select(); if (S.scanner.status === 'on') overlay(t('You are typing the title. Press Enter to go back to capturing.'), 'typing', 0); };
 $('title').onblur = () => { if ($('shot').className === 'typing') $('shot').hidden = true; };
-const rename = (book, title) => inTurn(async () => {
+const rename = (book, title) => inTurn(async () => { // from the list of books, it can be undone wherever one is
   const old = S.books.find(b => b.id === book)?.title, put = title => async () => { await api(`books/${book}/title`, { title }); await refresh(); if ($('books').open) bookList(); };
-  if (title !== old) await change(t('Renamed to “{book}”.', { book: title }), put(title), put(old), true, book);
+  if (title !== old) await change(t('Renamed to “{book}”.', { book: title }), put(title), put(old), true, book === bookId ? book : '');
 });
 $('title').onchange = act(async e => { const v = e.target.value.trim(); if (v) await rename(bookId, v); else e.target.value = S.book.title; });
-$('title').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) e.target.blur(); if (e.key === 'Escape') { e.target.value = S.book.title; e.target.blur(); } };
-async function openBook(id) { settle(); bookId = id; clear(); keep('book', id); $('books').close(); await target(wanted); await refresh(); }
+$('title').onkeydown = e => { if (e.key === 'Escape') e.target.value = S.book.title; else if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); /* else the key presses what gets the focus now */ e.target.blur(); if (S.scanner.status === 'on') $('shoot').focus({ focusVisible: keyed }); else if (list.length) focusTile(); };
+async function openBook(id) { settle(); hush(); bookId = id; clear(); keep('book', id); $('books').close(); await target(wanted); await refresh(); if (S.book) tell(S.book.title + t(', ') + count(total), 'book'); }
 // Undone, it goes, unless there are pages in it.
 const newBook = async title => {
   const from = bookId, b = await api('books', { title }); await openBook(b.id);
   const m = title.trim() ? t('New book: “{book}”.', { book: b.title }) : t('New book started. Click its title at the top to name it.');
   offer(m, undoable(m, async () => { await landed(); await toss(b.id); await openBook(from); }, async () => { await api(`books/${b.id}/untrash`, {}); await openBook(b.id); }, b.id));
+  toShutter();
 };
-$('freshBook').onclick = doing(async () => { await newBook(''); asked = false; });
+$('freshBook').onclick = doing(() => async () => { await newBook(''); asked = false; });
 function bookRow(b, run) {
   const l = el('li'), k = el('button', 'open'), i = el('img', 'cover'), d = el('div'); i.alt = '';
   if (b.cover) i.src = `/page/${b.cover}/tile`; else i.style.visibility = 'hidden';
   d.append(el('b', '', b.title), el('span', 'dim small', `${count(b.pages)} · ${new Date(b.created).toLocaleDateString(lang, { dateStyle: 'medium' })}`));
   k.append(i, d); if (b.id === bookId) { k.append(icon('check')); k.setAttribute('aria-current', true); }
-  k.onclick = act(run); l.append(k); return l;
+  k.onclick = doing(run); l.append(k); return l;
 }
+const backAgain = title => t('Put back: {what}.', { what: t('“{book}”', { book: title }) });
 function bookList() {
   renew($('bookList'), [...S.books.map(b => {
-    const l = bookRow(b, () => openBook(b.id)), m = el('button', 'icon'); m.append(icon('more')); m.setAttribute('aria-label', t('More for “{book}”', { book: b.title })); m.setAttribute('aria-expanded', false);
+    const l = bookRow(b, () => () => openBook(b.id)), m = el('button', 'icon'); m.append(icon('more')); m.setAttribute('aria-label', t('More for “{book}”', { book: b.title })); m.setAttribute('aria-expanded', false);
     m.onclick = () => {
       const had = l.querySelector('.acts'); all('.acts').forEach(a => a.remove()); all('#bookList [aria-expanded]').forEach(x => x.setAttribute('aria-expanded', false)); if (had) return;
       const f = el('form', 'acts'), i = el('input'), ok = el('button', '', t('Rename')), show = el('button', '', t('Show folder')), bin = el('button', '', t('Move to Trash'));
       i.value = b.title; i.setAttribute('aria-label', t('Title of the book')); show.type = bin.type = 'button'; m.setAttribute('aria-expanded', true);
       f.onsubmit = act(async e => { e.preventDefault(); if (!i.value.trim()) { i.value = b.title; return i.select(); } await rename(b.id, i.value.trim()); });
       show.onclick = act(() => api(`books/${b.id}/folder`, {}));
-      bin.onclick = doing(async () => {
+      bin.onclick = doing(() => async () => {
         const was = b.id === bookId, show = () => { if ($('books').open) bookList(); };
-        await change(t('“{book}” goes to the Trash when Flatspread is closed.', { book: b.title }), async () => { await api(`books/${b.id}/trash`, {}); await refresh(); show(); }, async () => { await api(`books/${b.id}/untrash`, {}); if (was) await openBook(b.id); else await refresh(); show(); }, false, '');
+        await change(t('“{book}” goes to the Trash when Flatspread is closed.', { book: b.title }), async () => { await api(`books/${b.id}/trash`, {}); await refresh(); show(); }, async () => { await api(`books/${b.id}/untrash`, {}); if (was) await openBook(b.id); else await refresh(); show(); }, false, '', () => backAgain(b.title));
+        undone.at(-1).bin = b.id;
       });
       f.append(i, ok, show, bin); l.append(f); i.select();
     };
     l.append(m); return l;
+  }), ...S.binned.map(b => {
+    const l = el('li', 'note'), k = el('button', '', t('Put back')); l.append(el('span', 'grow', t('“{book}” goes to the Trash when Flatspread is closed.', { book: b.title })), k); k.setAttribute('aria-label', t('Put back') + t(', ') + b.title);
+    k.onclick = doing(() => async () => { const u = undone.findLast(u => u.bin === b.id); if (u) return undo(u); await api(`books/${b.id}/untrash`, {}); await refresh(); bookList(); toast(backAgain(b.title)); }); return l;
   }), ...S.broken.map(id => {
     const l = el('li', 'note'), b = el('button', '', t('Rebuild')); l.append(el('span', 'grow', t('The data file of “{book}” cannot be read. The photos are still there, and the book can be made again from them.', { book: id })), b);
     b.onclick = act(async () => { await api(`books/${id}/rescue`, {}); await refresh(); bookList(); }); return l;
@@ -965,14 +1057,14 @@ function bookList() {
   $('booksName').textContent = t(S.books.length ? 'Books' : 'New book');
 }
 $('booksBtn').onclick = () => { bookList(); modal($('books')); $('newTitle').focus(); };
-$('newBook').onsubmit = act(async e => { e.preventDefault(); const v = $('newTitle').value; $('newTitle').value = ''; await inTurn(() => newBook(v)); });
-for (const d of ['books', 'gone', 'mover', 'exporter']) { $(d).onclick = e => { if (e.target === $(d)) $(d).close(); }; $(d).querySelector('.shut').onclick = () => $(d).close(); }
+$('newBook').onsubmit = doing(e => { e.preventDefault(); const v = $('newTitle').value; $('newTitle').value = ''; return () => newBook(v); });
+for (const d of ['books', 'gone', 'mover', 'exporter']) { let out = false; const off = e => { const r = $(d).getBoundingClientRect(); return e.target === $(d) && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); }; $(d).onpointerdown = e => { out = off(e); }; $(d).onclick = e => { if (out && off(e)) $(d).close(); out = false; }; $(d).querySelector('.shut').onclick = () => $(d).close(); }
 function steps(on) {
   const e = $('empty'), none = !list.length; e.hidden = !none; if (!none) { e.dataset.now = ''; return; }
   const link = S.scanner.status, now = [bookId, link, S.books.length].join(); if (e.dataset.now === now) return;
   e.dataset.now = now;
   const li = (done, m, b) => { const l = el('li', done ? 'did' : ''); l.append(el('span', '', m)); if (b) l.append(b); return l; };
-  const go = el('button', 'primary', t(link === 'connecting' ? 'Connecting…' : 'Connect scanner')); go.disabled = link === 'connecting'; go.onclick = connect;
+  const go = el('button', 'primary', t(link === 'connecting' ? 'Connecting…' : 'Connect scanner')); go.disabled = link === 'connecting'; go.onclick = join;
   const ol = el('ol'); ol.append(li(on, t('Switch the scanner on and plug in its USB cable.')), li(on, t(on ? 'The scanner is connected.' : 'Connect it to this app.'), !on && go), li(false, t('Open the book flat under it and press Space.')));
   e.replaceChildren(el('h2', '', t(bookId ? 'This book is still empty' : S.books.length ? 'No book open' : 'Scan your first book')), ol, el('p', 'dim', t('You can also drop photos here.')));
 }
@@ -1016,7 +1108,7 @@ $('exportForm').onsubmit = async e => {
   job = true; $('exportForm').hidden = true; $('exBusy').hidden = false; $('exWhat').textContent = t('Preparing {what}…', { what: count(some ? body.pages.length : total) }); $('exBar').removeAttribute('value');
   try {
     const r = await api(`books/${id}/export`, body), name = r.path.split(/[\\/]/).pop();
-    $('exFile').textContent = name;
+    $('exFile').textContent = body.pictures ? t('Folder “{name}”', { name }) : name;
     $('exPlace').textContent = r.path.slice(0, -name.length - 1).replace(/^\/(Users|home)\/[^/]+/, '~');
     $('exFacts').textContent = [count(r.pages), r.bytes < 1e6 ? Math.ceil(r.bytes / 1e3) + ' KB' : (r.bytes / 1e6).toFixed(r.bytes < 1e8 ? 1 : 0) + ' MB', r.read === r.pages && t('text can be searched and copied')].filter(Boolean).join(' · ');
     const bad = [r.failed && t('{n} {n|photo|photos} failed and {n|is|are} not included.', { n: r.failed }), !body.pictures && r.read < r.pages && t('{n} {n|page has|pages have} no searchable text.', { n: r.pages - r.read })].filter(Boolean);
@@ -1045,20 +1137,35 @@ async function importFiles(all) {
   const fs = [...all].filter(isPhoto).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })), other = all.length - fs.length;
   if (!fs.length) return toast(t('Only photos can be imported.'));
   if (!bookId) await inTurn(() => newBook(''));
-  const id = bookId, wrong = [], ids = []; importing = [];
+  const id = bookId, wrong = [], ids = [], into = slot; importing = true;
   for (const [i, f] of fs.entries()) {
-    if (fs.length > 1) toast(t('Importing {i} of {n}', { i: i + 1, n: fs.length }));
-    try { const r = await fetch(`/api/books/${id}/import`, { method: 'POST', body: await toJpeg(f).catch(() => { throw Error('jpeg'); }) }); const j = await r.json(); if (!r.ok) throw Error(j.error); ids.push(j.id); } catch (e) { wrong.push(`${f.name}${t(': ')}${say(e.message)}`); }
+    if (fs.length > 1) toast(t('Importing {i} of {n}', { i: i + 1, n: fs.length }), null, '', 'import');
+    try { const r = await fetch(`/api/books/${id}/import${into && '?before=' + into}`, { method: 'POST', body: await toJpeg(f).catch(() => { throw Error('jpeg'); }) }); const j = await r.json(); if (!r.ok) throw Error(j.error); ids.push(j.id); brought.set(j.id, f.name); } catch (e) { wrong.push(`${f.name}${t(': ')}${say(e.message)}`); }
   }
   await refresh().catch(() => {});
-  for (const s of importing) if (!ids.includes(s) && bookId === id) captured(id, s); // the scanner did not wait
-  importing = null;
+  importing = false;
+  if (into && ids.length && bookId === id) { slot = before = ''; added = ids.at(-1); if (hadBefore) regain = added; hadBefore = false; await target(false); if (!narrow.matches) cards.get(ids[0])?.scrollIntoView({ block: 'nearest' }); }
   const more = wrong.length > 3 ? [...wrong.slice(0, 3), t('and {n} more', { n: wrong.length - 3 })] : wrong;
-  const m = t('Imported {n} {n|photo|photos}.', { n: ids.length }), u = ids.length && undoable(m, () => api(`books/${id}/remove`, { shots: ids }), () => { quietly(...ids); return api(`books/${id}/restore`, { shots: ids }); }, id);
+  const m = t('Imported {n} {n|photo|photos}.', { n: ids.length }), u = ids.length && undoable(m, () => remove(id, ids, true), is => restore(id, ids, is), id);
   offer([m, other && t('{n} {n|file is no photo and was|files are no photos and were} skipped.', { n: other }), ...more].filter(Boolean).join('\n'), u);
+  judged();
 }
 $('importBtn').onclick = () => $('file').click();
 $('file').onchange = act(async e => { const fs = [...e.target.files]; e.target.value = ''; await importFiles(fs); });
+
+// What the first half of a double click does changes what is there. The second half must not do
+// something to what comes in its place, nor the same to the next one, except where one presses
+// repeatedly.
+const often = '#vPrev,#vNext,#vIn,#vOut,#vRot,#vUp,#vDown,#lRot,#rot,#dim,#lit,#sRot,#sIn,#sOut,#sUndo,.seg button,.icon[aria-expanded]';
+let press1 = { t: -1e9 }, second = false;
+const button = e => e.target.closest?.('button,.pg') || null;
+addEventListener('pointerdown', e => {
+  const b = button(e), p = press1; second = e.timeStamp - p.t < 400 && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 8 && (b !== p.b || !!b?.matches(`button:not(${often})`));
+  if (second) e.stopImmediatePropagation(); else press1 = { t: e.timeStamp, x: e.clientX, y: e.clientY, b };
+}, true);
+addEventListener('click', e => { if (second && e.detail) { e.preventDefault(); e.stopImmediatePropagation(); } second = false; }, true);
+addEventListener('keydown', () => { press1 = { t: -1e9 }; }, true); // with a key in between it is none
+addEventListener('keydown', e => { if (e.repeat && e.key === 'Enter' && e.target.matches?.(`button:not(${often})`)) e.preventDefault(); }, true); // the same with a key held down
 
 // Whether the focus was put where it is by the keyboard or came along with the mouse
 let keyed = false;
@@ -1067,16 +1174,17 @@ addEventListener('pointerdown', () => { keyed = joining = false; }, true);
 addEventListener('keydown', e => { if (e.key === 'Tab') { keyed = true; joining = false; } }, true);
 // When a control goes away or is switched off while it has the focus, that would fall back to the
 // top of the page. The control beside it takes it.
-const HEIR = { unplug: 'connect', disarm: 'shoot', another: 'shoot', freshBook: 'shoot', goneBtn: 'optsBtn' };
-let last = null, beside = [], due = false;
+const HEIR = { disarm: 'shoot', another: 'shoot', freshBook: 'shoot', goneBtn: 'optsBtn' };
 const usable = e => e.isConnected && !e.disabled && e.getClientRects().length > 0 && !e.closest('[inert]');
+let last = null, beside = [], due = false;
 addEventListener('focusin', e => {
   last = e.target; const near = box => { const l = [...box.querySelectorAll('button,input,select,[tabindex="0"]')], i = l.indexOf(last); return l.map((x, k) => [Math.abs(k - i) * 2 + (k > i), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]); };
-  beside = last.matches('.pg') ? [] : [...near(last.parentElement), ...near(last.closest('dialog,.pop,#stage,section,header') || document.body)];
+  // Of the buttons below a page, the next one would do something else with it.
+  beside = last.matches('.pg') ? [] : last.closest('#vCaps') ? [wrap] : [...near(last.parentElement), ...near(last.closest('dialog,.pop,#stage,section,header') || document.body)];
 });
 function mend() {
   due = false; const now = document.activeElement; if (!keyed || !last || now && now !== document.body && usable(now)) return;
-  const box = all('dialog[open]').at(-1), page = !box && (last.matches('.pg') || $('picked').hidden && ($('picked').contains(last) || $('looks').contains(last))), to = [last, !page && $(HEIR[last.id]), ...page ? [] : beside].find(e => e && e !== document.body && usable(e) && (!box || box.contains(e)));
+  const box = all('dialog[open]').at(-1), page = !box && (last.matches('.pg') || $('picked').hidden && ($('picked').contains(last) || $('looks').contains(last))), to = [last, !page && $(HEIR[last.id]), ...page ? [] : beside, last.closest('#scan') && $('connect')].find(e => e && e !== document.body && usable(e) && (!box || box.contains(e)));
   if (to) to.focus({ focusVisible: true, preventScroll: true }); else if (box) box.querySelector('button:not(:disabled)')?.focus({ focusVisible: true }); else if (list.length && stage.hidden) focusTile(); else (stage.hidden ? $('booksBtn') : $('sClose')).focus({ focusVisible: true });
 }
 new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mend); } }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'open'] });
@@ -1089,9 +1197,9 @@ function fromMenu(forth) {
 addEventListener('keydown', e => {
   if (!stage.hidden) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const k = { r: turn, f: full, p: () => $('sPen').click(), ' ': () => freeze(!frozen), '+': () => zoom(1.25), '=': () => zoom(1.25), '-': () => zoom(.8), 0: () => $('sZoom').click(), Escape: () => document.fullscreenElement || leave() }[e.key.toLowerCase().replace('escape', 'Escape')];
+    const k = { r: turn, f: full, p: () => $('sPen').click(), ' ': () => freeze(!frozen), '+': () => zoom(1.25), '=': () => zoom(1.25), '-': () => zoom(.8), 0: () => $('sZoom').click(), arrowleft: () => slide(1, 0), arrowright: () => slide(-1, 0), arrowup: () => slide(0, 1), arrowdown: () => slide(0, -1), Escape: () => document.fullscreenElement || leave() }[e.key.toLowerCase().replace('escape', 'Escape')];
     wake();
-    if (k && !e.repeat && !(e.key === ' ' && keyed && document.activeElement.matches('#sBar *'))) { e.preventDefault(); k(); }
+    if (k && (!e.repeat || /^Arrow/.test(e.key)) && !(e.key === ' ' && keyed && document.activeElement.matches('#sBar *'))) { e.preventDefault(); k(); }
     return;
   }
   if (e.target.matches('input:not([type]),input[type=text],select,textarea')) return;

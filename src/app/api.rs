@@ -1,12 +1,13 @@
 //! The addresses the interface uses, and who may use them.
 
-use super::book::read_options;
+use super::book::{read_options, write_options, Looks};
 use super::http::{self, Body, Handler, Request, Response};
-use super::library::{is_id, Library, Place, Wanted};
+use super::library::{is_id, Library, Marks, Place, Wanted};
 use super::reader::Setup;
 use super::scanner::{Link, Opener, Scanner};
 use super::settings::Settings;
 use super::{msg, Changes, Fail};
+use crate::core::Options;
 use crate::jpeg;
 use crate::json::{obj, Fields, Json};
 use crate::lang;
@@ -111,7 +112,7 @@ impl App {
         let fields = || Json::parse(&r.body).map(Fields::new).ok_or_else(|| Fail::bad("invalid request"));
         let whole = |f: Fields| f.done().map(|_| ()).ok_or_else(|| Fail::bad("invalid request"));
         match (r.method.as_str(), path) {
-            ("GET", ["state"]) => Ok(self.state(r.query("book"))),
+            ("GET", ["state"]) => Ok(self.state(r.query("book"), r.query("since").parse().ok())),
             ("POST", ["settings"]) => {
                 fields()?.done().and_then(|v| self.settings.set(v)).ok_or_else(|| Fail::bad("invalid request"))??;
                 lang::choose([self.settings.get("lang")].into_iter().filter(|l| !l.is_empty()).chain([lang::now().into()]));
@@ -131,48 +132,66 @@ impl App {
             }
             ("POST", ["books", b, "options"]) => {
                 let mut f = fields()?;
-                let (shot, o) = (f.str("shot"), f.take("options"));
+                let (all, own) = (f.take("options"), f.arr("own"));
                 whole(f)?;
-                let o = o.map(|o| read_options(o).map(|o| o.0).ok_or_else(|| Fail::bad("invalid request"))).transpose()?;
-                self.lib.set_options(b, &shot, o).map(|_| ok())
+                let read = |o: Json| read_options(o).map(|o| o.0).ok_or_else(wrong);
+                let own = own.into_iter().map(|j| {
+                    let mut f = Fields::new(j);
+                    let (shot, o) = (f.str("shot"), f.take("options"));
+                    whole(f)?;
+                    Ok((shot, o.map(read).transpose()?))
+                });
+                let own = own.collect::<Result<_, Fail>>()?;
+                let was = self.lib.dress(b, Looks { all: all.map(read).transpose()?, own })?;
+                // It can be sent back as it is.
+                let look = |o: Option<Options>| ("options", o.map_or(Json::Null, |o| write_options(&o, &Vec::new())));
+                let own = was.own.into_iter().map(|(shot, o)| obj([("shot", shot.into()), look(o)])).collect();
+                Ok(obj([("was", obj([look(was.all), ("own", Json::Arr(own))]))]))
             }
             ("POST", ["books", b, "import"]) => {
-                let new = self.lib.add(b, &r.body, Place::End, false, Duration::ZERO)?;
+                let before = r.query("before");
+                let new = self.lib.add(b, &r.body, if before.is_empty() { Place::End } else { Place::Before(before) }, false, Duration::ZERO)?;
                 new.saved?;
                 Ok(obj([("id", new.id.into())]))
             }
             ("POST", ["books", b, what @ ("remove" | "restore" | "order")]) => {
                 let mut f = fields()?;
                 let shots = names(f.arr("shots"))?;
+                let order = if *what == "restore" { names(f.arr("order"))? } else { Vec::new() };
+                let undone = *what == "remove" && f.bool("undone");
                 whole(f)?;
                 match *what {
-                    "remove" => self.lib.remove(b, &shots),
-                    "restore" => self.lib.restore(b, &shots),
-                    _ => self.lib.arrange(b, &shots),
+                    "remove" => return Ok(obj([("shots", list(self.lib.remove(b, &shots, undone)?))])),
+                    "restore" => self.lib.restore(b, &shots, &order)?,
+                    _ => self.lib.arrange(b, &shots)?,
                 }
-                .map(|_| ok())
+                Ok(ok())
             }
             ("POST", ["books", b, "transfer"]) => {
                 let mut f = fields()?;
-                let (shots, to, title, at) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), f.take("at"));
+                let (shots, to, title, order) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), names(f.arr("order"))?);
                 whole(f)?;
-                let at = match at {
-                    None => Some(Vec::new()),
-                    Some(Json::Obj(v)) => v.into_iter().map(|(id, n)| if let Json::Num(n) = n { Some((id, n.parse().ok()?)) } else { None }).collect(),
-                    _ => None,
-                };
-                let (to, at) = self.lib.transfer(b, &shots, &to, &title, &at.ok_or_else(|| Fail::bad("invalid request"))?)?;
-                Ok(obj([("id", to.into()), ("at", Json::Obj(at.into_iter().map(|(id, n)| (id, n.into())).collect()))]))
+                let (to, shots, pages) = self.lib.transfer(b, &shots, &to, &title, &order)?;
+                Ok(obj([("id", to.into()), ("shots", list(shots)), ("pages", pages.into())]))
             }
             ("POST", ["books", b, "mark"]) => {
                 let mut f = fields()?;
-                let (pages, hidden, fine) = (places(f.arr("pages"))?, f.has("hidden").then(|| f.bool("hidden")), f.has("fine").then(|| f.bool("fine")));
+                let (pages, hidden, fine, was) = (f.arr("pages"), f.has("hidden").then(|| f.bool("hidden")), f.has("fine").then(|| f.bool("fine")), f.arr("was"));
                 whole(f)?;
-                let set = |p: &mut super::book::PageInfo| {
-                    p.hidden = hidden.unwrap_or(p.hidden);
-                    p.fine = fine.unwrap_or(p.fine);
-                };
-                self.lib.mark(b, &pages, set).map(|_| ok())
+                if !was.is_empty() {
+                    let read = |j: Json| {
+                        let mut f = Fields::new(j);
+                        let m = Marks { shot: f.str("shot"), out: sides(f.arr("out"))?, fine: sides(f.arr("fine"))? };
+                        whole(f).map(|_| m)
+                    };
+                    return self.lib.unmark(b, was.into_iter().map(read).collect::<Result<_, _>>()?).map(|_| ok());
+                }
+                // Named by where they lie in the photo, "capture/L", which holds whatever pages are
+                // found in it by now.
+                let place = |s: String| s.split_once('/').map(|(s, p)| (s.to_string(), p.to_string())).filter(|p| is_side(&p.1));
+                let pages = names(pages)?.into_iter().map(|s| place(s).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()?;
+                let was = self.lib.mark(b, &pages, hidden, fine)?;
+                Ok(obj([("was", Json::Arr(was.into_iter().map(|m| obj([("shot", m.shot.into()), ("out", list(m.out)), ("fine", list(m.fine))])).collect()))]))
             }
             ("POST", ["books", b, "folder"]) => {
                 self.lib.snapshot(b)?;
@@ -244,22 +263,28 @@ impl App {
         }
     }
 
-    fn state(&self, book: &str) -> Json {
-        let scanner = {
+    /// `since`: the number of the last photo that the window has heard of
+    fn state(&self, book: &str, since: Option<u64>) -> Json {
+        // Before the book, so that whatever photo is named here is in there.
+        let (scanner, taken) = {
             let s = lock(&self.scan.state);
             let link = match s.link {
                 Link::Off => "off",
                 Link::Connecting => "connecting",
                 Link::On => "on",
             };
-            obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into())])
+            let scanner = obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into()), ("taken", (s.count as i64).into())]);
+            let new = s.taken.iter().filter(|t| since.is_some_and(|n| t.n > n));
+            let taken: Vec<Json> = new.map(|t| obj([("n", (t.n as i64).into()), ("book", t.book.as_str().into()), ("shot", t.shot.as_str().into()), ("was", t.was.as_str().into()), ("before", t.before.as_str().into()), ("auto", t.auto.into()), ("lost", t.lost.into())])).collect();
+            (scanner, taken)
         };
         let books = self.lib.list().into_iter().map(|b| {
             let cover = b.cover.map_or(String::new(), |c| format!("{}/{}/{}/{}", c.book, c.shot, c.rev, c.page));
             obj([("id", b.id.into()), ("title", b.title.into()), ("created", b.created.into()), ("pages", b.pages.into()), ("cover", cover.into())])
         });
+        let binned = self.lib.binned().into_iter().map(|(id, title)| obj([("id", id.into()), ("title", title.into())]));
         let broken = self.lib.broken().into_iter().map(Json::from);
-        let mut v = vec![("books".to_string(), Json::Arr(books.collect())), ("scanner".into(), scanner), ("broken".into(), Json::Arr(broken.collect()))];
+        let mut v = vec![("books".to_string(), Json::Arr(books.collect())), ("scanner".into(), scanner), ("taken".into(), Json::Arr(taken)), ("binned".into(), Json::Arr(binned.collect())), ("broken".into(), Json::Arr(broken.collect()))];
         if let Ok(b) = self.lib.snapshot(book) {
             let gaps = self.lib.gaps(&b).into_iter().map(|(shot, page, g)| obj([("page", format!("{shot}/{page}").into()), ("from", g.from.into()), ("to", g.to.into())]));
             v.push(("gaps".into(), Json::Arr(gaps.collect())));
@@ -331,6 +356,19 @@ impl App {
 
 fn names(v: Vec<Json>) -> Result<Vec<String>, Fail> {
     v.into_iter().map(|j| if let Json::Str(s) = j { Some(s) } else { None }).collect::<Option<_>>().ok_or_else(|| Fail::bad("invalid request"))
+}
+
+fn wrong() -> Fail {
+    Fail::bad("invalid request")
+}
+fn list(v: Vec<String>) -> Json {
+    Json::Arr(v.into_iter().map(Json::from).collect())
+}
+fn is_side(s: &str) -> bool {
+    matches!(s, "L" | "R" | "S")
+}
+fn sides(v: Vec<Json>) -> Result<Vec<String>, Fail> {
+    names(v).and_then(|v| if v.iter().all(|s| is_side(s)) { Ok(v) } else { Err(wrong()) })
 }
 
 /// Pages, written as "capture/number".

@@ -191,7 +191,10 @@ To try it without a scanner, run `build/flatspread -simulate demo` on Linux or
 ## Develop
 
 `cargo test --release` runs all tests, without a scanner. `node tests/ui.mjs target/release/flatspread demo`
-drives the whole interface in Chrome (Node 22 or later, no packages). See [how it works](docs/design.md) and
+drives the whole interface in Chrome (Node 22 or later, no packages), and `node tests/walk.mjs target/release/flatspread demo`
+wanders through it at random. That nothing gets lost or mixed up is also checked for every order of events, as far as
+a computer can go through them: see [what is proven, and what is tried](docs/verification.md). Changes to books, files,
+threads or undo come with such a check. See also [how it works](docs/design.md) and
 [how the scanner talks](docs/device-notes.md).
 
 [MIT license](LICENSE), [third-party parts](THIRD-PARTY.md)

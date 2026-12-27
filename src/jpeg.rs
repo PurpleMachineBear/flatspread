@@ -100,6 +100,15 @@ pub fn turned(b: &[u8]) -> i64 {
     }
 }
 
+/// Whether a photo ends too early or is damaged, although something of it can be shown.
+pub fn cut(b: &[u8]) -> bool {
+    let Ok((w, h)) = size(b) else { return true };
+    let Ok(t) = Turbo::new(tjInitDecompress) else { return false };
+    let (w, h) = (w.div_ceil(8), h.div_ceil(8));
+    let mut pix = vec![0u8; w * h * 3];
+    unsafe { tjDecompress2(t.0, b.as_ptr(), b.len() as c_ulong, pix.as_mut_ptr(), w as c_int, (w * 3) as c_int, h as c_int, RGB, FASTDCT) != 0 }
+}
+
 /// Returns packed RGB at 1/denom scale (denom 1, 2, 4 or 8).
 pub fn decode(b: &[u8], denom: usize) -> Result<(Buf<u8>, usize, usize), String> {
     let (w, h) = size(b)?;

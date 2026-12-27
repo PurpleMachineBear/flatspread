@@ -36,9 +36,12 @@ pub fn printed(lines: &[Line], h: f64) -> Vec<i64> {
 ///
 /// If no page is missing, all numbers are ahead of the place in the book by the same amount.
 /// The most likely amount for every page is found by following all of them through the book,
-/// where a change of the amount costs more than two pages that do not fit.
+/// where a change of the amount costs more than two pages that do not fit. Two in a row that
+/// agree are no accident, though: they are worth the way there and back, as when one photo is in
+/// the wrong place.
 pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
     const CHANGE: i32 = 5; // in halves of a page
+    const PAIR: i32 = 7;
     const FAR: i64 = 40; // further on, it is another part of the book, or another book
     let mut amounts: Vec<i64> = pages.iter().enumerate().flat_map(|(i, p)| p.1.iter().map(move |n| n - i as i64)).collect();
     amounts.sort_unstable();
@@ -61,7 +64,7 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
         }
         for n in &p.1 {
             if let Ok(k) = amounts.binary_search(&(n - i as i64)) {
-                score[k] += 2;
+                score[k] += if i > 0 && back[k] == k && pages[i - 1].1.contains(&(n - 1)) { 2 + PAIR } else { 2 };
             }
         }
         from.push(back);
@@ -106,7 +109,8 @@ mod tests {
 
     #[test]
     fn skipped_and_doubled_pages_are_found() {
-        let gap = |at, from, to| vec![Gap { at, from, to }];
+        let some = |v: &[(usize, i64, i64)]| v.iter().map(|&(at, from, to)| Gap { at, from, to }).collect::<Vec<_>>();
+        let gap = |at, from, to| some(&[(at, from, to)]);
         assert_eq!(gaps(&book(1..60)), []);
         assert_eq!(gaps(&book((1..=20).chain(23..40))), gap(20, 20, 23));
         assert_eq!(gaps(&book((1..=20).chain(19..40))), gap(20, 20, 19));
@@ -117,6 +121,10 @@ mod tests {
         assert_eq!(gaps(&b), []);
         b.drain(20..22);
         assert_eq!(gaps(&b), gap(21, 20, 24));
+        // One photo in the wrong place, at the end or between others
+        assert_eq!(gaps(&book((1..=20).chain(23..40).chain([21, 22]))).last(), gap(37, 39, 21).last());
+        assert_eq!(gaps(&book([10, 11, 8, 9, 12, 13])), some(&[(2, 11, 8), (4, 9, 12)]));
+        assert_eq!(gaps(&book((1..=8).chain([11, 12, 9, 10]).chain(13..30))), some(&[(8, 8, 11), (10, 12, 9), (12, 10, 13)]));
         // Another chapter that counts from one, or another book, is no gap.
         assert_eq!(gaps(&book((101..160).chain(1..20))), []);
         assert_eq!(gaps(&book([5, 9])), []);

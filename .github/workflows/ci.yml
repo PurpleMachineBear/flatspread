@@ -20,10 +20,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libturbojpeg0-dev libusb-1.0-0-dev
       - run: rustup update stable && rustup default stable
       - run: cargo test --release --locked
+      # What must hold for every order of events, one step further than the tests go by themselves
+      - if: matrix.os == 'ubuntu-24.04'
+        run: PROOF_DEPTH=5 cargo test --release --locked proofs -- --nocapture --test-threads=1
       - run: ./build.sh
       # The interface, in the browser that these machines come with. Those for ARM have none.
       - if: matrix.os != 'ubuntu-24.04-arm'
         run: node tests/ui.mjs target/release/flatspread demo pictures
+      # Other ways through the interface with every upload; docs/verification.md says how to repeat one
+      - if: matrix.os != 'ubuntu-24.04-arm'
+        run: node tests/walk.mjs target/release/flatspread demo 20 $((GITHUB_RUN_NUMBER * 20))
       # What a newcomer to the Mac does: fetch the models from their makers, convert them, build with them.
       - if: runner.os == 'macOS'
         run: tools/models.sh && ./build.sh && test -d build/Flatspread.app/Contents/Resources/models/rec.mlmodelc
