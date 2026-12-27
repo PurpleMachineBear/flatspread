@@ -132,8 +132,8 @@ try {
       await ev(`(() => { const real = window.fetch; window.letGo = null; window.fetch = (u, o) => { if (!u.endsWith('/export')) return real(u, o); window.fetch = real; return Promise.resolve(${answer}).then(r => new Promise(f => { window.letGo = () => f(r); })); }; })()`);
       await click('#export'); await click('input[value=pictures]'); await click('#exGo'); await until('!!window.letGo', 60000);
     };
-    await begin('real(u, o)'); await ev('(() => { S.exporting = { book: bookId, of: 40, read: 40, written: 16 }; render(S); })()');
-    assert.equal(await text('#exWhat'), 'Writing pages, 16 of 40'); assert.equal(await text('#export'), 'Exporting…'); await picture('exporting');
+    await begin('real(u, o)'); // Set and read in one go: news of the real export may come in at any time.
+    assert.deepEqual(await ev('(S.exporting = { book: bookId, of: 40, read: 40, written: 16 }, render(S), [$("exWhat").textContent, $("export").textContent])'), ['Writing pages, 16 of 40', 'Exporting…']); await picture('exporting');
     await ev('(S.exporting = undefined, letGo(), 1)'); await until('!$("exDone").hidden'); await key('Escape'); assert.equal(readdirSync(join(lib, 'exports')).length, n + 1);
     await begin('new Response(JSON.stringify({ error: "the export was stopped" }), { status: 409 })'); await click('#exStop'); await ev('(letGo(), 1)');
     await until('!$("exportForm").hidden && $("toastMsg").textContent === "The export was stopped."'); assert.equal(await shown('#exWrong'), false); await key('Escape');
