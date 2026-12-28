@@ -87,7 +87,7 @@ use it.</sub>
 | Brightness buttons in the window | Work: confirmed in photos, from darker for glossy paper to brighter |
 | + and − on the scanner itself | Do nothing. We have not seen the scanner send anything when they are pressed. For similar models the maker describes them as zoom keys for a display on HDMI |
 | Light, wooden and colored desks | A white book on a white sheet was scanned for real; the other colors were tested with pictures put together on the computer |
-| Linux | Builds and passes all tests on Ubuntu 24.04 (Intel and ARM). Not yet tried with a scanner; text recognition through ONNX Runtime was only tried on macOS |
+| Linux | Builds and passes the Rust tests on Ubuntu 24.04 (Intel and ARM). Not yet tried with a scanner; text recognition through ONNX Runtime was only tried on macOS |
 | Other CZUR models | Unknown. Those with USB ID `04fc:6333` may work; please report |
 
 ### What it cannot do yet
