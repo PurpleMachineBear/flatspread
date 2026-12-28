@@ -63,6 +63,8 @@ export async function begin(app, demo) {
   for (const d of ['Page', 'Runtime', 'Log']) await send(d + '.enable');
   await look(1360, 860); await send('Page.navigate', { url }); await until('typeof S === "object" && S');
 }
+// Loads the page again, and waits until it is there, not the one before.
+export async function reload(and = 'true') { await ev('(window.before = 1)'); await send('Page.reload'); await until(`!window.before && typeof S === 'object' && S && (${and})`); }
 // The trash of this computer is not for tests.
 export const clear = () => { for (const b of readdirSync(lib)) if (existsSync(join(lib, b, '.trash'))) rmSync(join(lib, b), { recursive: true }); };
 export async function end() {
@@ -71,5 +73,11 @@ export async function end() {
 }
 export const text = q => ev(`document.querySelector(${JSON.stringify(q)}).innerText.trim()`);
 export const shown = q => ev(`(e => !!e && e.checkVisibility())(document.querySelector(${JSON.stringify(q)}))`);
+// What must hold whatever is on the screen: no two buttons beside each other say the same, and what
+// they say about a page is so.
+export const odd = () => ev(`(() => {
+  const seen = [...document.querySelectorAll('button')].filter(b => b.innerText.trim() && b.checkVisibility() && !b.closest('#grid')), twins = seen.filter((b, i) => seen.some((c, k) => k < i && c.parentElement === b.parentElement && c.innerText.trim() === b.innerText.trim())).map(b => 'twice: ' + b.innerText.trim());
+  const xs = $('viewer').open && mine().length === $('vCaps').children.length && mine().every(x => x.p) ? shownPages() : []; return [...twins, ...xs.flatMap((x, k) => { const [fine, out] = ['fine', 'out'].map(n => $('vCaps').children[k][n].innerText.trim()); return [out === t(x.p.hidden ? 'Include in export' : 'Leave out of export') ? '' : out + ' at page ' + x.no, !fine || fine.startsWith(t('Page is fine')) ? '' : fine].filter(Boolean); })];
+})()`);
 export const idle = 'S.book && !S.book.shots.some(s => s.status === "queued") && !S.scanner.taking';
 export const mod = process.platform === 'darwin' ? 4 : 2; // Command or Ctrl

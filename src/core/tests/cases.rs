@@ -1,7 +1,7 @@
 //! What went wrong on real books, or in the hands of a reviewer, in the simulated scene.
 
 use super::*;
-use crate::core::clean::{clean, even, tidy, Field};
+use crate::core::clean::{clean, even, threshold, tidy, Field};
 use crate::core::light::{self, Lit};
 
 impl Scene {
@@ -906,6 +906,56 @@ fn pencil_is_black_and_a_band_is_not() {
     for (what, v) in [("band", (0.38, 0.435)), ("tint", (0.48, 0.72))] {
         let n = black(v.0, v.1);
         assert!(n.iter().all(|&n| n < got.h / 250), "the {what} is up to {} black", n.iter().max().unwrap());
+    }
+}
+
+/// What is filled stays so in black and white, as light as it is, and so do pictures. What stands in
+/// it can be read, be it white or black, and the paper around it is bare.
+#[test]
+fn tones_stay_in_black_and_white() {
+    let (w, h) = (640, 480);
+    let white = |o: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>| ys.clone().flat_map(|y| xs.clone().map(move |x| (x, y))).filter(|&(x, y)| o[y * w + x] == 255).count() as f64 / (xs.len() * ys.len()) as f64;
+    let want = |v: f64| ((v - 40.0) / 185.0).clamp(0.0, 1.0);
+    for v in 100..=168u8 {
+        let (x0, y0) = (90 + v as usize % 11, 70 + v as usize % 7);
+        let g: Vec<u8> = (0..w * h).map(|k| (k % w, k / w)).map(|(x, y)| match (x, y) {
+            _ if !(x0..x0 + 400).contains(&x) || !(y0..y0 + 300).contains(&y) => 255,
+            _ if (x0 + 60..x0 + 66).contains(&x) => 255,
+            _ if (x0 + 120..x0 + 126).contains(&x) => 20,
+            _ => v,
+        }).collect();
+        let o = threshold(&g, w, h, None);
+        let part = white(&o, x0 + 160..x0 + 384, y0 + 16..y0 + 272);
+        assert!((part - want(v as f64)).abs() < 0.03, "{v} becomes {part:.2} white");
+        for (what, xs, part) in [("white", 60..66, 1.0), ("black", 120..126, 0.0)] {
+            assert_eq!(white(&o, x0 + xs.start..x0 + xs.end, y0..y0 + 300), part, "{what} on {v}");
+        }
+        assert_eq!((white(&o, 0..x0, 0..h), white(&o, x0 + 400..w, 0..h), white(&o, 0..w, y0 + 300..h)), (1.0, 1.0, 1.0));
+    }
+    // A picture has every tone there is.
+    let g: Vec<u8> = (0..w * h).map(|k| (k % w * 256 / w) as u8).collect();
+    let o = threshold(&g, w, h, Some((&vec![1.0; 48], 8, 6)));
+    for x in (0..w).step_by(64) {
+        let part = white(&o, x..x + 64, 0..h);
+        assert!((part - (x..x + 64).map(|x| want((x * 256 / w) as f64)).sum::<f64>() / 64.0).abs() < 0.03, "{part:.2} white at {x}");
+    }
+    // On a page as it is photographed, for every way to turn it
+    let mut s = Scene::new(3000);
+    s.print(1, (0.3, 0.40, 0.7, 0.60), [50, 100, 170]);
+    s.print(1, (0.3, 0.70, 0.7, 0.715), [120, 150, 180]);
+    let m = s.shoot(false);
+    for turn in [0, 90] {
+        let page = picture(&process(&jpeg::encode(&m.pix, m.w, m.h, 3, 95).unwrap(), None, None, &[], &|_| None, &Options { color: ColorMode::Bw, turn, ..Options::default() }).unwrap().0[1]);
+        let part = |u: [f64; 2], v: [f64; 2]| {
+            let (u, v) = if turn == 0 { (u, v) } else { ([1.0 - v[1], 1.0 - v[0]], u) };
+            let at = |r: [f64; 2], n: usize| (r[0] * n as f64) as usize..(r[1] * n as f64) as usize;
+            let all: Vec<bool> = at(v, page.h).flat_map(|y| at(u, page.w).map(move |x| (x, y))).map(|(x, y)| page.at(x, y)[1] > 127).collect();
+            all.iter().filter(|w| **w).count() as f64 / all.len() as f64
+        };
+        for (what, v) in [("box", [0.43, 0.57]), ("bar", [0.704, 0.711])] {
+            let part = part([0.4, 0.6], v);
+            assert!((0.1..0.8).contains(&part), "turned by {turn}, the {what} is {part:.2} white");
+        }
     }
 }
 

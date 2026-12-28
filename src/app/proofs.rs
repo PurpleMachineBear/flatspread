@@ -182,27 +182,30 @@ fn removed_pages_always_come_back_to_their_place() {
     assert!(n > 500, "only {n} states");
 }
 
-/// An order may be asked for by somebody who has not heard yet that a photo was taken again, or
-/// that one came or went. Every page is where they saw it then, and only what is new comes last.
+/// An order may be asked for by somebody who has not heard yet that a photo was taken again, however
+/// often, or that one came or went. Every page is where they saw it then, and only what is new comes last.
 #[test]
 fn an_order_that_comes_late_is_still_understood() {
     let n = 4;
     let orders = (0..n).fold(vec![String::new()], |v, _| v.iter().flat_map(|s| ids(&book(n).shots).chars().filter(|c| !s.contains(*c)).map(|c| format!("{s}{c}")).collect::<Vec<_>>()).collect());
     assert_eq!(orders.len(), 24);
     for order in &orders {
-        for (again, went) in (0..1 << n).flat_map(|a| (0..=n).map(move |w| (a, w))) {
+        for (again, went, times) in (0..1 << n).flat_map(|a| (0..=n).flat_map(move |w| [(a, w, 1), (a, w, 6)])) {
             let mut b = book(n);
+            let last = "'".repeat(times);
             for i in (0..n).filter(|i| again >> i & 1 == 1) {
                 let id = b.shots[i].id.clone();
-                b.enter(shot(&format!("{id}'")), Place::Of(&id));
+                for k in 1..=times {
+                    b.enter(shot(&format!("{id}{}", &last[..k])), Place::Of(&id));
+                }
             }
             b.enter(shot("new"), Place::End);
             if went < n {
                 b.take_out(went, false);
             }
             b.arrange(&order.chars().map(String::from).collect::<Vec<_>>());
-            let want = |all: bool| order.chars().map(|c| (c as usize - 'a' as usize, c)).filter(|(i, _)| all || *i != went).map(|(i, c)| if again >> i & 1 == 1 { format!("{c}'") } else { c.to_string() }).collect::<String>() + "new";
-            assert_eq!((ids(&b.shots), b.order().concat()), (want(false), want(true)), "asked for {order}, with {again:b} taken again and {went} gone");
+            let want = |all: bool| order.chars().map(|c| (c as usize - 'a' as usize, c)).filter(|(i, _)| all || *i != went).map(|(i, c)| if again >> i & 1 == 1 { format!("{c}{last}") } else { c.to_string() }).collect::<String>() + "new";
+            assert_eq!((ids(&b.shots), b.order().concat()), (want(false), want(true)), "asked for {order}, with {again:b} taken again {times} times and {went} gone");
         }
     }
 }

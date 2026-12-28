@@ -7,7 +7,7 @@ use crate::core::{self, layout::{Side, NO_PAGE}, pipeline::ColorMode, Options, P
 use crate::lang::say;
 use crate::sys::{self, delete, lock, rename, write_atomic, write_durable};
 use crate::{buf, jpeg, par, pdf, text};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,7 +22,7 @@ const NATIVE_DPI: f64 = NATIVE_W as f64 * 25.4 / core::layout::VIEW;
 const NATIVE_W: usize = 7424;
 
 /// Rises when processing improves; older pages are rebuilt from their originals.
-pub const ENGINE: i64 = 11;
+pub const ENGINE: i64 = 12;
 
 const CALIBRATION: &str = "laser-calibration.bin";
 
@@ -296,9 +296,17 @@ struct Sheet {
 
 /// What is known from the numbers printed on the pages
 pub struct Numbers {
-    pub printed: Vec<(String, i64)>,        // the number of each page where it was found
-    pub gaps: Vec<(String, numbers::Gap)>,  // the pages where they do not go on
-    pub reading: usize,                     // so many pages are still to be read
+    pub printed: Vec<(String, i64)>, // the number of each page where it was found
+    pub gaps: Vec<GapAt>,            // where they do not go on
+    pub reading: usize,              // so many pages are still to be read
+}
+
+/// One of them, told of a page
+pub struct GapAt {
+    pub page: String,
+    pub from: i64,
+    pub to: i64,
+    pub steps: Vec<String>, // what to note as fine, each with its photo; see `mark`
 }
 
 pub struct Export {
@@ -1394,7 +1402,7 @@ impl Library {
         let under = lock(&self.books).get(&j.book).and_then(|o| Some(o.book.shots[o.book.find(&j.shot)?].under.clone())).unwrap_or_default();
         let older = |k: usize| {
             let get = |n: String| ["removed", "raw", "removed"].iter().find_map(|d| fs::read(self.dir(&j.book).join(d).join(&n)).ok());
-            under.get(k).and_then(|s| Some((get(format!("{s}.jpg"))?, get(format!("{s}.laser.jpg")))))
+            under.iter().take(OLDER).nth(k).and_then(|s| Some((get(format!("{s}.jpg"))?, get(format!("{s}.laser.jpg")))))
         };
         let mut o = o.clone();
         if laser.is_none() {
@@ -1520,13 +1528,16 @@ impl Library {
             }
         }
         let (own, mut gaps) = numbers::follow(&pages);
-        // Whichever page it was told of, what lies between the same two numbers is the same.
-        let fine: HashSet<&str> = b.shots.iter().flat_map(|s| &s.fine).map(String::as_str).collect();
-        gaps.retain(|g| !g.fine(&fine));
+        // Whichever page it was told of, it is noted with the photo that it leads to.
+        let shots: HashMap<&str, &Shot> = b.shots.iter().map(|s| (s.id.as_str(), s)).collect();
+        gaps.retain(|g| !g.fine(|at, step| shots[names[at].0.as_str()].fine.iter().any(|f| f == step)));
         let name = |i: usize| format!("{}/{}", names[i].0, names[i].1);
         Numbers {
             printed: own.iter().enumerate().filter_map(|(i, n)| Some((name(i), (*n)?))).collect(),
-            gaps: gaps.into_iter().map(|g| (name(g.at), g)).collect(),
+            gaps: gaps.into_iter().map(|g| {
+                let steps = g.steps.iter().map(|(at, step)| format!("{}/{step}", names[*at].0)).collect();
+                GapAt { page: name(g.at), from: g.from, to: g.to, steps }
+            }).collect(),
             reading,
         }
     }
@@ -1608,14 +1619,16 @@ impl Library {
         if want.dir.is_none() {
             fs::create_dir_all(&dir)?;
         }
-        let mut name = file_name(&want.name).or(file_name(&b.title)).unwrap_or(b.id.clone());
-        if pick.is_some() && file_name(&want.name).is_none() {
+        let typed = file_name(&want.name).and_then(|n| bare(&n, want.pictures));
+        let own = typed.is_some();
+        let mut name = typed.or(file_name(&b.title).and_then(|n| bare(&n, want.pictures))).unwrap_or(b.id.clone());
+        if pick.is_some() && !own {
             let part: Vec<String> = spans.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect();
             let part = part.join(",");
             name += &if part.len() <= 24 { format!(" p{part}") } else { format!(" {}p", seen.len()) };
         }
         let title = name.clone();
-        if want.small && file_name(&want.name).is_none() {
+        if want.small && !own {
             name += say([" (small)", "（小）", "（小）"]);
         }
         let wrote = |k: usize| tell(&|p| p.written += k);
@@ -1815,6 +1828,14 @@ fn dpi_of(jpg: &[u8], long: usize, scanned: bool) -> f64 {
     0.0
 }
 
+/// A name without the end that is put to it anyway, which somebody may have typed as well
+fn bare(name: &str, pictures: bool) -> Option<String> {
+    let ends: &[&str] = if pictures { &[".jpg", ".jpeg"] } else { &[".pdf"] };
+    let low = name.to_ascii_lowercase();
+    let n = ends.iter().find(|e| low.ends_with(**e)).map_or(name, |e| name[..name.len() - e.len()].trim_end_matches(['.', ' ']));
+    (!n.is_empty()).then(|| n.into())
+}
+
 /// Turns a title into a file name, if anything usable is left of it.
 fn file_name(title: &str) -> Option<String> {
     let mut o = String::new();
@@ -1879,6 +1900,10 @@ mod tests {
     fn names() {
         assert_eq!(file_name("測試/書 ../x").as_deref(), Some("測試-書 ..-x"));
         assert_eq!(file_name(" .. "), None);
+        for (name, pdf, pictures) in [("書.pdf", "書", "書.pdf"), ("a.b.PDF", "a.b", "a.b.PDF"), ("一.jpg", "一.jpg", "一"), ("x.JPEG", "x.JPEG", "x"), ("pdf", "pdf", "pdf"), ("書 .pdf", "書", "書 .pdf")] {
+            assert_eq!((bare(name, false).as_deref(), bare(name, true).as_deref()), (Some(pdf), Some(pictures)));
+        }
+        assert_eq!((bare(".pdf", false), bare(".jpg", true)), (None, None));
         assert_eq!(file_name(&"長".repeat(200)).unwrap().len(), 210); // file systems allow 255 bytes
         assert!(is_id("20260102-115028-a1b2c3") && !is_id("../x") && !is_id("abc") && !is_id("ABCD"));
     }

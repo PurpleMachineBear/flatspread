@@ -340,7 +340,7 @@ impl App {
         let mut v = vec![("books".to_string(), Json::Arr(books.collect())), ("scanner".into(), scanner), ("taken".into(), Json::Arr(taken)), ("binned".into(), Json::Arr(binned.collect())), ("broken".into(), Json::Arr(broken.collect()))];
         if let Ok(b) = self.lib.snapshot(book) {
             let n = self.lib.numbers(&b);
-            let gaps = n.gaps.into_iter().map(|(page, g)| obj([("page", page.into()), ("from", g.from.into()), ("to", g.to.into()), ("steps", list(g.steps))]));
+            let gaps = n.gaps.into_iter().map(|g| obj([("page", g.page.into()), ("from", g.from.into()), ("to", g.to.into()), ("steps", list(g.steps))]));
             v.push(("gaps".into(), Json::Arr(gaps.collect())));
             v.push(("printed".into(), Json::Obj(n.printed.into_iter().map(|(page, n)| (page, n.into())).collect())));
             v.push(("reading".into(), n.reading.into()));

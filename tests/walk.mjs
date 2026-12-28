@@ -6,7 +6,7 @@
 // repeats it. This tries samples; docs/verification.md says what is proven for all orders.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { begin, click, end, errors, ev, idle, key, lib, mod, mouse, send, text, until, wait } from './browser.mjs';
+import { begin, click, end, errors, ev, idle, key, lib, look as size, mod, mouse, odd, send, text, until, wait } from './browser.mjs';
 
 const [app, demo] = process.argv.slice(2, 4).map(p => resolve(p)), [walks = 10, first = 1, steps = 30] = process.argv.slice(4).map(Number);
 let seed = 0; const chance = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000, below = n => Math.floor(chance() * n), one = l => l[below(l.length)];
@@ -15,6 +15,7 @@ let seed = 0; const chance = () => (seed = (seed * 1103515245 + 12345) & 0x7ffff
 const done = () => ev('queue.then(() => refresh()).then(() => 1)'), rest = async () => { await done(); await until(`!S.book && !S.scanner.taking || ${idle}`); await until('!importing'); await done(); await chosen(); };
 // What is shown as selected is what is selected, and every photo of the book is there once, in order.
 const chosen = async () => { const w = await ev(`(() => { const ids = (S.book?.shots || []).map(s => s.id), l = [...$('grid').children]; return l.map(c => c.dataset.id).join() !== ids.join() ? 'other photos are shown: ' + l.map(c => c.dataset.id) + ' for ' + ids : [...sel].some(id => !ids.includes(id)) ? 'selected but gone' : l.some(c => (c.ariaSelected === 'true') !== sel.has(c.dataset.id)) ? 'shown as selected, or not' : ids.length && l.filter(c => c.tabIndex === 0).length !== 1 ? 'the keys cannot get there' : ''; })()`); if (w) throw Error(w); };
+const sane = async what => { const wrong = await odd(); if (wrong.length) throw Error(`after “${what}”: ${wrong.join(', ')}`); };
 const calm = async () => { for (let i = 0; i < 5 && await ev(`!!document.querySelector('dialog[open],.pop:not([hidden])') || sel.size > 0 || picking`); i++) { await key('Escape'); await wait(50); } };
 // All that can be seen of the books of this walk, once every photo is worked on
 let since = '';
@@ -71,6 +72,8 @@ const DO = {
   leaveOne: async () => { await calm(); const k = one(await ev('list.filter(x => x.p).map(x => x.key)')); await click(`.pg[data-key="${k}"] .leave`); },
   allFine: async () => { await select(3); if (await ev('$("pFine").hidden')) return calm(); await click('#pFine'); },
   menuRemove: async () => { await other(page(await some()), 'Remove|Remove both pages'); },
+  // In the viewer, where the buttons have to say what became of the page.
+  leaveInside: async () => { await calm(); await click(page(await some())); await until('$("viewer").open'); if (!await ev('mine()[0].p')) return calm(); const k = below(await ev('mine().length')); for (let i = 0; i < 1 + below(2); i++) { await click(`($('vCaps').children[${k}].out)`); await done(); await sane('leaveInside'); } await calm(); },
   menuLeave: async () => { await other(page(await some()), 'Leave out of export|Include in export'); },
   menuFine: async () => { await other(page(await some()), 'Page is fine|Pages are fine'); },
   menuAll: async () => { await select(2 + below(2)); if (await ev('sel.size') < 2) return calm(); const id = await ev('[...sel][0]'); await other(page(id), one(['Leave out', 'Include', 'Remove', 'Pages are fine'])); },
@@ -85,6 +88,13 @@ const DO = {
   turn: async () => { await select(1 + below(2)); await look('#lRot'); },
   asBook: async () => { await select(3); if (await ev("$('lOwn').disabled")) return calm(); await look('#lOwn'); },
   fine: async () => { const s = await ev('toCheck.find(x => x.p)?.s.id'); if (!s) return; await calm(); await click(page(s)); await ev(`[...$('vCaps').querySelectorAll('.fine:not([hidden])')].find(usable)?.click()`); await done(); await calm(); },
+  fineByKey: async () => { const s = await ev('toCheck.find(x => x.p)?.s.id'); if (!s) return; await calm(); await click(page(s)); await key('f'); await done(); await calm(); },
+  // Some pages come out, and nothing changes; nor does it when the window gets another size.
+  exportSome: async () => {
+    await calm(); const n = await ev('usable($("export")) && $("export").ariaDisabled !== "true" ? total : 0'), a = 1 + below(n), b = Math.min(n, a + below(3)); if (!n) return;
+    await click('#export'); await click('#exSome'); await send('Input.insertText', { text: `${a}-${b}` }); await key('Enter'); await until('!$("exDone").hidden', 60000); const m = await text('#exFacts'); if (parseInt(m) !== b - a + 1) throw Error(`pages ${a} to ${b} came out as ${m}`); await calm();
+  },
+  window: async () => { await size(one([900, 1100, 1360, 1900]), one([600, 760, 860, 1200])); await wait(60); },
   bookColor: () => inBook(`[data-key=color] [data-v=${one(COLORS)}]`),
   bookPages: () => inBook(`[data-key=pages] [data-v=${one(['auto', 'double', 'single'])}]`),
   bookTurn: () => inBook('#rot'),
@@ -113,7 +123,7 @@ async function walk(number) {
   const back = async forth => {
     const u = await ev(forth ? 'redone.length ? [redone.at(-1).home, said(redone.at(-1))] : null' : 'undone.length ? [undone.at(-1).book, said(undone.at(-1))] : null'); if (!u) return false;
     await calm(); if (u[0] && u[0] !== await ev('bookId')) await openAt(await ev(`S.books.findIndex(b => b.id === '${u[0]}')`));
-    const n = await depth(); if (!hurry) await rest(); await key('z', forth ? mod + 8 : mod); await done(); log.push((forth ? 'redo ' : 'undo ') + u[1]);
+    const n = await depth(); if (!hurry) await rest(); if (chance() < .4) await click(forth ? '#redoBtn' : '#undoBtn'); else await key('z', forth ? mod + 8 : mod); await done(); log.push((forth ? 'redo ' : 'undo ') + u[1]);
     const k = await depth(); if (k !== n + (forth ? 1 : -1)) throw Error(`${forth ? 'redo' : 'undo'} went from step ${n} to ${k}: ${await text('#toastMsg')}`);
     if (!notes.has(k)) notes.set(k, await books()); else await same(k, `after ${forth ? 'redoing' : 'undoing'} “${u[1]}”`); return true;
   };
@@ -128,6 +138,7 @@ async function walk(number) {
       const n = await depth(); log.push(what);
       // In a hurry, what one is about to click may be gone.
       await DO[what]().catch(async e => { if (!hurry) throw e; log.push('  ' + e.message.split('\n')[0].slice(0, 80)); await calm(); });
+      await sane(what);
       if (hurry) { await wait(below(120)); continue; }
       await rest(); const k = await depth(); if (k > n) { for (const old of notes.keys()) if (old > n) notes.delete(old); notes.set(k, await books()); } else if (what !== 'open') await same(k, `after “${what}”, which nothing can undo`);
     }

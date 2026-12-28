@@ -10,6 +10,8 @@
   <symbol id="i-gear" viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M8.5 4.5L8.6 2.1L11.4 2.1L11.5 4.5L12.8 5.0L14.6 3.5L16.5 5.4L15.0 7.2L15.5 8.5L17.9 8.6L17.9 11.4L15.5 11.5L15.0 12.8L16.5 14.6L14.6 16.5L12.8 15.0L11.5 15.5L11.4 17.9L8.6 17.9L8.5 15.5L7.2 15.0L5.4 16.5L3.5 14.6L5.0 12.8L4.5 11.5L2.1 11.4L2.1 8.6L4.5 8.5L5.0 7.2L3.5 5.4L5.4 3.5L7.2 5.0z"/></symbol>
   <symbol id="i-warn" viewBox="0 0 20 20"><path d="M10 3 2.5 16.5h15zM10 8.5v3.7M10 14.3v.2"/></symbol>
   <symbol id="i-check" viewBox="0 0 20 20"><path d="m4 10.5 4 4 8-9"/></symbol>
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="M7.5 4 4 7.5 7.5 11M4 7.5h7.5a4.25 4.25 0 0 1 0 8.5H7"/></symbol>
+  <symbol id="i-forth" viewBox="0 0 20 20"><path d="M12.5 4 16 7.5 12.5 11M16 7.5H8.5a4.25 4.25 0 0 0 0 8.5H13"/></symbol>
   <symbol id="i-left" viewBox="0 0 20 20"><path d="m12 4-6 6 6 6"/></symbol>
   <symbol id="i-right" viewBox="0 0 20 20"><path d="m8 4 6 6-6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 20 20"><path d="m5 8 5 5 5-5"/></symbol>
@@ -23,6 +25,7 @@
   <input id="title" aria-label="Title of the book" placeholder="No book open" disabled autocomplete="off" spellcheck="false">
   <span id="count" class="dim"></span>
   <span id="busy" class="grow dim"></span>
+  <span id="undoBox" class="row" hidden><button id="undoBtn" class="icon" aria-label="Undo"><svg><use href="#i-back"/></svg></button><button id="redoBtn" class="icon" aria-label="Redo"><svg><use href="#i-forth"/></svg></button></span>
   <button id="project" hidden>Projector</button>
   <button id="importBtn">Import photos</button>
   <input id="file" type="file" accept="image/*" multiple hidden>
@@ -35,7 +38,7 @@
 <main>
   <section id="scan" aria-label="Scan" tabindex="-1" hidden>
     <div id="view">
-      <img id="preview" alt="Live picture from the scanner" hidden>
+      <img id="preview" alt="Live picture from the scanner" draggable="false" hidden>
       <div id="viewMsg"><p id="viewText"></p><p id="viewMore" class="small"></p><button id="viewGo" class="primary" hidden></button></div>
       <div id="shot" aria-hidden="true" hidden></div>
     </div>
@@ -135,6 +138,7 @@
     <fieldset id="exWhich"><legend>Pages</legend>
       <label class="check"><input type="radio" name="which" value="all"><span id="exAll"></span></label>
       <label class="check"><input type="radio" name="which" value="picked"><span id="exPicked"></span></label>
+      <label class="check"><input type="radio" name="which" value="some"><span id="exSomeName">Pages by number</span><input id="exSome" inputmode="numeric" placeholder="1-20, 35" aria-labelledby="exSomeName" autocomplete="off" spellcheck="false"></label>
     </fieldset>
     <fieldset><legend>File</legend>
       <label class="check"><input type="radio" name="file" value="full" checked><span>PDF, full quality</span></label>

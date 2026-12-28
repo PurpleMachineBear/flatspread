@@ -2,6 +2,7 @@ use super::blur::{soft, Motion};
 use super::clean::*;
 use super::glare;
 use super::img::*;
+use crate::buf::Buf;
 use super::laser::{self, Relief, Rig};
 use super::layout::{detect, Found, PageMode, Pt, Sheet, Side, SHEET_COLS, VIEW};
 use super::light::{self, Lit};
@@ -246,6 +247,7 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
 struct Made {
     sight: Sight,
     page: Page,
+    art: Option<(Buf<f64>, usize, usize)>, // where there are pictures, for black and white
 }
 
 impl Made {
@@ -266,11 +268,16 @@ impl Made {
     fn save(&self, o: &Options) -> Result<Page, String> {
         let mut p = self.page.clone();
         let turned;
-        let m = if o.turn == 0 {
+        let m = if o.turn == 0 && o.color != ColorMode::Bw {
             &self.sight.m
         } else {
             let mut c = Img::scratch(self.sight.m.w, self.sight.m.h);
-            c.pix.copy_from_slice(&self.sight.m.pix);
+            if o.color == ColorMode::Bw {
+                let g = threshold(&to_gray(&self.sight.m), c.w, c.h, self.art.as_ref().map(|(a, w, h)| (&a[..], *w, *h)));
+                c.pix.chunks_exact_mut(3).zip(g.iter()).for_each(|(p, &g)| p.fill(g));
+            } else {
+                c.pix.copy_from_slice(&self.sight.m.pix);
+            }
             turned = rotate(c, o.turn);
             &turned
         };
@@ -285,7 +292,7 @@ impl Made {
         p.jpeg = match o.color {
             ColorMode::Gray => jpeg::encode(&to_gray(m), m.w, m.h, 1, o.quality as i32)?,
             ColorMode::Bw => {
-                let g = threshold(&to_gray(m), m.w, m.h);
+                let g = to_gray(m);
                 p.bits = Some(pack(&g, m.w));
                 jpeg::encode(&g, m.w, m.h, 1, 80)?
             }
@@ -382,7 +389,8 @@ fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], (blurred, lost): (boo
     let mut hand = vec![false; w * h];
     below.iter().enumerate().filter(|b| *b.1).for_each(|(k, _)| hand[(k / low.w * h / low.h) * w + k % low.w * w / low.w] = true);
     gaps.iter_mut().zip(&hand).for_each(|(g, h)| *g |= h);
-    Made { sight: Sight { m, gaps, hand, dpi: p.dpi }, page: p }
+    let art = paper.art.filter(|_| color == ColorMode::Bw).map(|a| (a, paper.w, paper.h));
+    Made { sight: Sight { m, gaps, hand, dpi: p.dpi }, page: p, art }
 }
 
 /// Whether print goes on where the photo ends: right at its border there are strokes, with as much

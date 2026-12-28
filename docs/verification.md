@@ -16,14 +16,14 @@ in the table.
 | Rule | How far it goes | What is run |
 |---|---|---|
 | Removed pages come back to their place, also when their neighbours go to another book and new pages come, and no photo is lost or doubled | 5 photos, steps without limit | the code of the app |
-| An order asked for by somebody who has not heard of the latest changes yet is still understood | 4 photos, every order, any of them taken again, one taken out | the code of the app |
+| An order asked for by somebody who has not heard of the latest changes yet is still understood | 4 photos, every order, any of them taken again once or six times, one taken out | the code of the app |
 | What was decided about a page stays with it, however the photo is divided or turned; undo brings back what held | one photo with one or two pages | the code of the app |
 | Undo and redo give back the very order there was, in both books and also for the places of removed pages; a book made for something goes with it when that is undone, but never with a page that somebody removed | 3 photos in two books, 4 steps that are remembered; beyond that a sample, which proves nothing: 20,000 ways of 60 steps, with 6 photos and 12 steps remembered | the code for the book; the list of steps is rewritten, as it is JavaScript in the app |
 | Undo and redo give back all settings and looks, also of pages taken out or taken again meanwhile | 2 photos, 2 retakes, 3 steps | the same |
 | Pages that move to another book while they are marked or made again are neither lost, doubled nor outdated, and somebody makes those that are still to be made | 3 photos, 2 marks, 2 changes of their looks or retakes, 2 moves | the code of the app; the work itself is a model |
 | Photos that are meant for no book all go to one, however many come at the same time | 8 at once, 20 times over; a sample | the code of the app |
 | The files of a page are there as long as somebody needs them, and gone afterwards | one photo; worker, text recognition, export and user, in every order of their steps | the threads are a model, written by hand; what they do to the book is the code of the app |
-| Only what somebody has seen is fine: whatever else turns out to be wrong with that page is told, and a jump of the numbers that was accepted is not told again, whichever pages beside it are left out | every set of seven flaws seen first and found later, on either page or one over both, turned or not, after a restart as well; two gaps in a book of 9 pages, each page left out or not both times | the code of the app |
+| Only what somebody has seen is fine: whatever else turns out to be wrong with that page is told, and a jump of the numbers that was accepted is not told again, whichever pages beside it are left out, while the same jump elsewhere still is | every set of seven flaws seen first and found later, on either page or one over both, turned or not, after a restart as well; two gaps in a book of 9 pages, each page left out or not both times | the code of the app |
 | An export harms nothing in the folder it goes to, neither what was there nor what somebody else puts there at any moment; and if it fails, nothing of it stays behind | a file or a folder of pictures; under each of four names a file, a folder, a broken link or nothing; at each step something new, a failure, the end of the app, or both | the code of the app; that others do not write over what is there is taken for granted |
 | Pages missing from a book are told by the numbers printed on the others, whichever of these are left out of the export; and nothing is told where none is missing, or before enough was read | books of 14 and 16 pages, every choice of pages left out or not yet read; any block of pages missing from books of up to 200 | the code of the app |
 
@@ -61,8 +61,8 @@ it goes on, but no test here cuts the power.
 
 ## Any order: `tests/walk.mjs`
 
-Wanders through the real interface in a real browser, with a simulated scanner, and does whatever
-can be done there. After each undo and redo everything visible has to be exactly as it was noted
+Wanders through the real interface in a real browser, with a simulated scanner and in windows of
+any size, and does whatever can be done there, exports included. After each undo and redo everything visible has to be exactly as it was noted
 before, and the files on the disk have to fit the books. Every second walk is in a hurry and waits
 for nothing. This is no proof, but it includes all that the checks above leave out: the interface,
 the server, the disk and the clock. A walk that fails prints its number, which repeats it:

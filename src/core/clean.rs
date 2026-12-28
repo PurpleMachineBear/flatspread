@@ -737,13 +737,70 @@ pub fn to_gray(m: &Img) -> Buf<u8> {
     g
 }
 
-/// Makes a crisp black and white page using a local mean.
-pub fn threshold(g: &[u8], w: usize, h: usize) -> Buf<u8> {
+/// The dots that a tone is made of where there is only black and white: round ones, in rows aslant,
+/// that grow until they are one. Single dots spread evenly would be finer, but the PDF would become
+/// several times as large, and a copy of the print dark.
+struct Screen([u8; 64]);
+
+impl Screen {
+    const BLACK: f64 = 40.0; // print in a picture stays black,
+    const WHITE: f64 = 225.0; // and the paper around it white
+
+    /// How light a place has to be to become white: the farther from the middle of a dot, the less.
+    fn new() -> Screen {
+        let at = |k: usize| {
+            let wave = |v: usize| (std::f64::consts::FRAC_PI_4 * v as f64).cos();
+            wave(k % 8 + k / 8 + 1) + wave(k % 8 + 8 - k / 8)
+        };
+        let mut all: Vec<usize> = (0..64).collect();
+        all.sort_by(|&a, &b| at(a).total_cmp(&at(b)));
+        let mut o = [0; 64];
+        for (n, k) in all.into_iter().enumerate() {
+            o[k] = (Self::BLACK + (Self::WHITE - Self::BLACK) * (n as f64 + 0.5) / 64.0) as u8;
+        }
+        Screen(o)
+    }
+    fn of(&self, g: u8, x: usize, y: usize) -> u8 {
+        if g > self.0[y % 8 * 8 + x % 8] { 255 } else { 0 }
+    }
+}
+
+/// Makes a crisp black and white page using a local mean. `art` tells how much of each square of w x h is a picture: that
+/// keeps its tones, and so does what is printed in one color all over, in which something may stand
+/// in white.
+pub fn threshold(g: &[u8], w: usize, h: usize, art: Option<(&[f64], usize, usize)>) -> Buf<u8> {
+    const SIDE: usize = 8;
     let mean = box_mean(g, w, h, (w / 90).max(8));
+    let screen = Screen::new();
+    // Neither paper nor ink, all over a square
+    let (cw, ch) = (w.div_ceil(SIDE), h.div_ceil(SIDE));
+    let mut full = vec![false; cw * ch];
+    par::rows_mut(&mut full, cw, |j0, out| {
+        for (k, o) in out.iter_mut().enumerate() {
+            let (x, y) = (k % cw * SIDE, (j0 + k / cw) * SIDE);
+            *o = (y..(y + SIDE).min(h)).all(|y| g[y * w..][x..(x + SIDE).min(w)].iter().all(|g| (96..=170).contains(g)));
+        }
+    });
+    let full = dilate(&full, cw, ch, 1, true);
     let mut o = Buf::new(w * h);
-    par::rows_mut(&mut o, w, |y, out| {
-        for ((o, &g), &mean) in out.iter_mut().zip(&g[y * w..]).zip(&mean[y * w..]) {
-            *o = if g >= 205 || g as f64 > mean * 0.86 && g > 95 { 255 } else { 0 };
+    par::rows_mut(&mut o, w, |y0, out| {
+        for (i, out) in out.chunks_exact_mut(w).enumerate() {
+            let y = y0 + i;
+            let art = art.map(|(a, aw, ah)| (&a[y * ah / h * aw..][..aw], aw));
+            let full = &full[y / SIDE * cw..][..cw];
+            for (x, (o, (&g, &mean))) in out.iter_mut().zip(g[y * w..].iter().zip(&mean[y * w..])).enumerate() {
+                *o = if art.is_some_and(|(a, aw)| a[x * aw / w] >= 0.5) {
+                    screen.of(g, x, y)
+                } else if g >= 205 {
+                    255
+                } else if g as f64 <= mean * 0.86 || g <= 95 {
+                    0
+                } else if full[x / SIDE] && mean < 190.0 {
+                    screen.of(g, x, y)
+                } else {
+                    255
+                };
+            }
         }
     });
     o

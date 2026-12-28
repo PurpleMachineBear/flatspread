@@ -1,7 +1,6 @@
 //! Finds pages that were skipped or taken twice, by the numbers printed on them.
 
 use crate::text::Line;
-use std::collections::HashSet;
 
 /// What the printed numbers say about the way from one page to the next.
 #[derive(Debug, PartialEq)]
@@ -10,14 +9,15 @@ pub struct Gap {
     pub from: i64, // the last number before it
     pub to: i64,   // the number on that page
     /// Every place in between where the numbers do not go on, pages left out included. So it is known
-    /// again whichever of the pages beside it are left out.
-    pub steps: Vec<String>,
+    /// again whichever of the pages beside it are left out. Each comes with the page it leads to: the
+    /// same two numbers may meet at another place, and that is another gap.
+    pub steps: Vec<(usize, String)>,
 }
 
 impl Gap {
     /// Whether somebody has looked at all of it before
-    pub fn fine(&self, known: &HashSet<&str>) -> bool {
-        self.steps.iter().all(|s| known.contains(s.as_str()))
+    pub fn fine(&self, known: impl Fn(usize, &str) -> bool) -> bool {
+        self.steps.iter().all(|(at, step)| known(*at, step))
     }
 }
 
@@ -119,12 +119,12 @@ pub fn follow(pages: &[(bool, Option<Vec<i64>>)]) -> (Vec<Option<i64>>, Vec<Gap>
             // A single page between them that shows one of the numbers before it is there twice.
             let again = (i + 1..j).filter(|&m| !pages[m].0).find_map(|m| Some((m, fits[..=k].iter().rev().map(|f| f.1).find(|n| seen(m).contains(n))?)));
             let from = again.map_or(a, |(at, to)| {
-                out.push(Gap { at, from: a, to, steps: vec![step(last, to)] });
+                out.push(Gap { at, from: a, to, steps: vec![(at, step(last, to))] });
                 to
             });
             let from = if from == a && b > last { last } else { from };
             let ways = all[p..=q].windows(2).map(|w| (w[0], w[1]));
-            let steps = ways.filter(|(f, g)| g.1 <= f.1 || g.1 - f.1 > (g.0 - f.0) as i64).map(|(f, g)| step(f.1, g.1)).collect();
+            let steps = ways.filter(|(f, g)| g.1 <= f.1 || g.1 - f.1 > (g.0 - f.0) as i64).map(|(f, g)| (g.0, step(f.1, g.1))).collect();
             out.push(Gap { at: j, from, to: b, steps });
         }
     }
@@ -242,22 +242,34 @@ mod tests {
     fn only_the_gap_that_was_seen_is_fine() {
         // Missing are 4 and 5, and 9 and 10. Each page may be left out both times.
         let there: Vec<i64> = (1..=3).chain(6..=8).chain(11..=13).collect();
+        every_gap_is_its_own(&there);
+        // The same numbers may be missing twice, in a book that is there twice or begins again.
+        every_gap_is_its_own(&[1, 2, 5, 6, 1, 2, 5, 6]);
+        every_gap_is_its_own(&[7, 8, 11, 12, 13, 11, 12, 13, 11, 12]);
+        // A page that is there twice, and what follows it, are two things.
+        let twice = follow(&book([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 11, 8, 9])).1;
+        assert!(!twice[1].fine(|at, s| twice[0].steps.contains(&(at, s.to_string()))));
+    }
+
+    /// Leaves out every choice of these pages, and compares every gap told of then with every other.
+    fn every_gap_is_its_own(there: &[i64]) {
         let told = |out: u32| {
             let mut b = book(there.iter().copied());
             b.iter_mut().enumerate().for_each(|(i, p)| p.0 = out >> i & 1 == 1);
             follow(&b).1
         };
-        let missing = |g: &Gap| (g.from + 1..g.to).filter(|n| !there.contains(n)).collect::<Vec<_>>();
-        let all: Vec<Vec<Gap>> = (0..1 << there.len()).map(told).collect();
-        for seen in all.iter().flatten() {
-            let known = seen.steps.iter().map(String::as_str).collect();
-            for g in all.iter().flatten() {
-                assert_eq!(g.fine(&known), missing(g).iter().all(|n| missing(seen).contains(n)), "{g:?} after {seen:?}");
+        // The places where the numbers do not go on, between the page a gap is told of and the last one before it that is not left out
+        let holes = |out: u32, g: &Gap| {
+            let before = (0..g.at).rev().find(|i| out >> i & 1 == 0).unwrap();
+            (before + 1..=g.at).filter(|&i| there[i] != there[i - 1] + 1).collect::<Vec<_>>()
+        };
+        let all: Vec<(Vec<usize>, Gap)> = (0..1 << there.len()).flat_map(|out| told(out).into_iter().map(move |g| (holes(out, &g), g))).collect();
+        assert!(all.len() > 100);
+        for (seen, known) in &all {
+            for (now, g) in &all {
+                assert_eq!(g.fine(|at, s| known.steps.contains(&(at, s.to_string()))), now.iter().all(|h| seen.contains(h)), "{g:?} after {known:?} in {there:?}");
             }
         }
-        // A page that is there twice, and what follows it, are two things.
-        let twice = follow(&book([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 11, 8, 9])).1;
-        assert!(!twice[1].fine(&twice[0].steps.iter().map(String::as_str).collect()));
     }
 
     #[test]

@@ -89,7 +89,10 @@ is compiled in.
    too early or is damaged: what is missing would else just be white. A blurred page keeps its tones:
    smeared print is so pale that it would be cleaned away as paper.
    Pencil and pale lines are told from what shines through the paper by their sharpness, as the
-   other side is blurred by the paper itself; black and white pages use the same judgement. Dust is
+   other side is blurred by the paper itself; black and white pages use the same judgement. There,
+   print becomes black by comparison with what is around it. That would leave nothing but outlines of
+   pictures and of areas in one color, so those are made of dots (`clean::threshold`), in rows aslant
+   that grow with the tone: that way the PDF stays small and prints well. Dust is
    a lone mark with less ink than any character, in square millimetres. A photo is blurred if it
    is less sharp than the laser picture in one direction, as a moved page is. A photo from a file has
    no laser picture, and a hand may have moved in both; a page is blurred as well if nothing on it is
@@ -140,7 +143,8 @@ if that folder is away, as with its disk, it is not made anew.
 Which pages are left out of exports, or are fine as they are, is noted by the half of the photo they
 lie in, so that it holds when the order changes, the photo is turned, or has one page for a while.
 What is fine is noted with the reason that was shown (`book::accept`): fingers beside the text say
-nothing about a page that is missing before it, which may be known only later.
+nothing about a page that is missing before it, which may be known only later. A jump of the numbers is
+accepted at the photo it leads to, as the same two numbers may jump again elsewhere.
 There is one order of all photos of a book, and those that were removed keep their place in it
 (`Book::rearrange`). So they come back to the right place whatever happened to the pages around
 them, and an undo only has to bring back that order. When pages move to another book, both books
@@ -168,9 +172,14 @@ that is selected if it is one of these. It offers nothing that cannot be found e
 In the viewer the wheel turns the pages. A touchpad sends dozens of small steps for one push and
 goes on for a second after the fingers have left, so what counts is not the way but the speed
 (`push` in `ui/app.js`): one push is one photo until it slows down and speeds up again. Enlarged, the wheel
-first moves the page; at its end another push turns to the next one, at the same distance from the
-left. When the viewer is closed, the list goes to the page that one saw last and points to it. A
+first moves the page. At its end another push goes on as one reads: to the other page of the photo,
+unless that was in view already, and then to the next photo. When the viewer is closed, the list goes to the page that one saw last and points to it. A
 mere look at the last capture moves nothing, as one goes on scanning then.
+
+What one looks at stays where it is as long as nobody scrolls: when the window or the pages get
+another size, when warnings come and go, and when a book is opened again. Only at its end a book
+goes along with new pages. What the browser scrolls by itself while sizes change is not taken for
+somebody's wish (`resizing` in `ui/app.js`).
 
 ## Undo
 

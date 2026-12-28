@@ -513,7 +513,7 @@ impl<'a> Place<'a> {
 }
 
 /// How many earlier photos are asked for what a lamp hides.
-const OLDER: usize = 3;
+pub const OLDER: usize = 3;
 
 /// The files in the folders of a book: those of its pages, and those of what was taken out
 #[derive(Clone, Default, Debug)]
@@ -725,7 +725,7 @@ impl Book {
                 // The same pages will be on it, and they stay in or out of the export.
                 s.pages = was.pages.iter().map(|p| PageInfo { side: p.side.clone(), w: p.w, h: p.h, hidden: p.hidden, ..Default::default() }).collect();
                 // What a lamp hides in this photo may be seen in those before it.
-                s.under = std::iter::once(&was.id).chain(&was.under).take(OLDER).cloned().collect();
+                s.under = std::iter::once(&was.id).chain(&was.under).cloned().collect();
                 (Some((i, self.replace(i, s))), lost)
             }
             Some(i) => {
