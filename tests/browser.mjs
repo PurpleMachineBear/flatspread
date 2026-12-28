@@ -27,8 +27,17 @@ export const ev = async expression => {
 };
 // A page that is just being loaded cannot answer yet.
 export const until = async (expression, ms = 30000) => { for (const t = Date.now(); ; await wait(40)) { const v = await ev(expression).catch(e => { if (!/navigated|context was destroyed/.test(e.message)) throw e; }); if (v) return v; if (Date.now() - t > ms) throw Error('waited in vain for ' + expression); } };
-const CODES = { ' ': 'Space', Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowDown: 'ArrowDown', ArrowUp: 'ArrowUp', Delete: 'Delete' }, VK = { ' ': 32, Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46 };
+const CODES = { ' ': 'Space', Enter: 'Enter', Escape: 'Escape', Tab: 'Tab', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowDown: 'ArrowDown', ArrowUp: 'ArrowUp', Delete: 'Delete', Backspace: 'Backspace', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' }, VK = { ' ': 32, Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Backspace: 8, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
+// Enter or Space twice in a moment is a slip, which the app takes for one press. `twice` makes it;
+// `key` presses like somebody who means it.
+let struck = { k: '', t: 0 };
+export const press2 = async (k, ms) => { await press(k); await wait(ms); await press(k); };
+export const twice = async k => { await press(k); await press(k); };
 export async function key(k, modifiers = 0, repeats = 0) {
+  if (['Enter', ' ', 'Delete', 'Backspace'].includes(k) && k === struck.k) await wait(Math.max(0, 420 + struck.t - Date.now()));
+  await press(k, modifiers, repeats); struck = { k, t: Date.now() };
+}
+async function press(k, modifiers = 0, repeats = 0) {
   const base = { key: k, code: CODES[k] || 'Key' + k.toUpperCase(), windowsVirtualKeyCode: VK[k] || k.toUpperCase().charCodeAt(0), modifiers }, text = modifiers & 6 ? undefined : k === 'Enter' ? '\r' : k.length === 1 ? k : undefined;
   await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, text }); for (; repeats > 0; repeats--) await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, text, autoRepeat: true }); await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }

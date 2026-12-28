@@ -1,4 +1,4 @@
-use super::{img::Img, layout::Sheet};
+use super::{img::Img, layout::{Pt, Sheet, Side}};
 use crate::par;
 use std::cell::Cell;
 
@@ -171,4 +171,66 @@ impl Motion {
         let on_page = |i: usize| s.holds(((i % self.w) as f64 + 0.5) * self.size, ((i / self.w) as f64 + 0.5) * self.size);
         (0..self.smeared.len()).filter(|&i| self.smeared[i] && on_page(i)).count()
     }
+}
+
+/// Whether a page is so smeared that its print would pass for shade and be cleaned away, as the
+/// photo itself tells: a photo from a file has no laser image to compare it with, and a hand may
+/// have moved in both. Then nothing on the page is sharp, nor is its outline.
+/// That tells it from an empty page where the print of the other side shines through.
+/// `low` is the page, laid flat and small.
+pub fn soft(src: &Img, s: &Sheet, low: &Img) -> bool {
+    let (w, h, t) = (low.w, low.h, low.w / 16);
+    if t < 8 || h < 3 * t {
+        return false;
+    }
+    let g = |x: usize, y: usize| low.pix[(y * w + x) * 3 + 1] as i32;
+    let tiles: Vec<(usize, usize)> = (1..h / t - 1).flat_map(|y| (1..w / t - 1).map(move |x| (x * t, y * t))).collect();
+    let tile = |&(x0, y0): &(usize, usize)| {
+        let (mut mean, mut step) = (Vec::with_capacity(t * t / 4), Vec::with_capacity(t * t));
+        for y in y0..y0 + t {
+            for x in x0..x0 + t {
+                let v = g(x, y);
+                step.push((g(x + 1, y) - v).abs().max((g(x, y + 1) - v).abs()));
+                if x % 2 == 0 && y % 2 == 0 {
+                    mean.push((y - 2..=y + 2).flat_map(|y| (x - 2..=x + 2).map(move |x| (x, y))).map(|(x, y)| g(x, y)).sum::<i32>());
+                }
+            }
+        }
+        let n = step.len() * 98 / 100;
+        let step = *step.select_nth_unstable(n).1 as f64 * 25.0;
+        mean.sort_unstable();
+        let (top, dark) = (mean[mean.len() * 9 / 10].max(25) as f64, mean[mean.len() / 20] as f64);
+        ((top - dark) / top, step / top)
+    };
+    let tiles = par::map(tiles.len(), |i| tile(&tiles[i]));
+    if tiles.iter().filter(|t| t.1 > 0.12).count() * 50 > tiles.len() {
+        return false;
+    }
+    // Where no outline is to be seen, there have to be enough dark smears.
+    outline(src, s).map_or_else(|| tiles.iter().filter(|t| t.0 > 0.08 && t.1 < 0.3 * t.0).count() >= 8, |sharp| sharp < 0.4)
+}
+
+/// How sharp the sharpest side of a page is: the part of the step from the desk to the paper that
+/// lies within half a millimetre. It is 0.6 or more, mostly 1, on 640 pages of real books.
+fn outline(src: &Img, s: &Sheet) -> Option<f64> {
+    let side = |at: &dyn Fn(f64, f64) -> Pt| {
+        let wide = src.w as f64;
+        let (far, near) = ((0.012 * wide) as isize, (0.0008 * wide).ceil() as usize);
+        let mut steps: Vec<f64> = (1..60).filter_map(|i| {
+            let (a, b) = (at(i as f64 / 60.0, 0.0), at(i as f64 / 60.0, 0.02));
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-9);
+            let line = (-far..=far).map(|k| {
+                let (x, y) = (a.x * wide + dx / l * k as f64, a.y * wide + dy / l * k as f64);
+                (x >= 0.0 && y >= 0.0 && x < wide && y < src.h as f64).then(|| src.at(x as usize, y as usize)[1] as i32)
+            }).collect::<Option<Vec<_>>>()?;
+            let all = line.iter().max()? - line.iter().min()?;
+            let most = line.windows(near + 1).map(|w| (w[near] - w[0]).abs()).max()?;
+            (all >= 50).then_some(most as f64 / all as f64)
+        }).collect();
+        steps.sort_by(f64::total_cmp);
+        (steps.len() >= 20).then(|| steps[steps.len() / 2])
+    };
+    let out = |v, d| s.at(if s.side == Side::Right { 1.0 - d } else { d }, v);
+    [side(&|u, d| s.at(u, d)), side(&|u, d| s.at(u, 1.0 - d)), side(&out)].into_iter().flatten().reduce(f64::max)
 }

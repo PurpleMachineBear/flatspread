@@ -936,3 +936,103 @@ fn dust_is_not_cut_out_of_a_band() {
     assert!((400..436).all(|y| (560..640).all(|x| m.at(x, y)[1] <= 240)), "there is a hole in the band");
     assert!((1180..1220).all(|y| (560..640).all(|x| m.at(x, y)[1] == 255)), "the dust is still there");
 }
+
+fn copy(m: &Img) -> Img {
+    let mut c = Img::scratch(m.w, m.h);
+    c.pix.copy_from_slice(&m.pix);
+    c
+}
+
+/// The mean over a square around every pixel from column `x0` to `x1`, twice.
+fn smear(m: &Img, (x0, x1): (usize, usize), r: usize) -> Img {
+    let mut o = copy(m);
+    for _ in 0..2 {
+        for down in [false, true] {
+            let from = copy(&o);
+            par::rows_mut(&mut o.pix, m.w * 3, |y0, out| {
+                for (i, d) in out.iter_mut().enumerate().filter(|(i, _)| (x0..x1).contains(&(i / 3 % m.w))) {
+                    let (x, y) = (i / 3 % m.w, y0 + i / 3 / m.w);
+                    let at = |k: usize| if down { from.at(x, (y + k).saturating_sub(r).min(m.h - 1)) } else { from.at((x + k).saturating_sub(r).min(m.w - 1), y) };
+                    *d = ((0..=2 * r).map(|k| at(k)[i % 3] as usize).sum::<usize>() / (2 * r + 1)) as u8;
+                }
+            });
+        }
+    }
+    o
+}
+
+/// Of a photo that did not come in whole, the pages are made, and marked.
+#[test]
+fn a_photo_cut_short_is_marked() {
+    let s = Scene::new(2600);
+    let m = s.shoot(false);
+    let jpg = jpeg::encode(&m.pix, m.w, m.h, 3, 90).unwrap();
+    let look = |b: &[u8]| process(b, None, None, &[], &|_| None, &Options::default()).map(|p| p.0);
+    assert!(look(&jpg).unwrap().iter().all(|p| !p.torn));
+    for part in [5, 8, 9] {
+        let p = look(&jpg[..jpg.len() * part / 10]).unwrap_or_default();
+        assert!(!p.is_empty() && p.iter().all(|p| p.torn), "{part} tenths of it");
+    }
+}
+
+/// Where a photo ends amid the print, that is said, whichever side it is. It is not said of a page
+/// that is there as a whole, nor where the photo ends in its margin.
+#[test]
+fn print_cut_off_is_marked() {
+    let s = Scene::new(2600);
+    let m = s.shoot(false);
+    let (w, h) = (m.w as f64, m.h as f64);
+    // The borders of the book in the photo
+    let on = |x: usize, y: usize| luma(m.at(x, y)) > 90.0;
+    let (l, r) = ((0..m.w).find(|&x| on(x, m.h / 2)).unwrap() as f64 / w, (0..m.w).rfind(|&x| on(x, m.h / 2)).unwrap() as f64 / w);
+    let (t, b) = ((0..m.h).find(|&y| on(m.w / 4, y)).unwrap() as f64 / h, (0..m.h).rfind(|&y| on(m.w / 4, y)).unwrap() as f64 / h);
+    let look = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let [x0, x1] = [x0, x1].map(|v| (v * w) as usize);
+        let [y0, y1] = [y0, y1].map(|v| (v * h) as usize);
+        let mut c = Img::scratch(x1 - x0, y1 - y0);
+        c.pix.chunks_exact_mut((x1 - x0) * 3).zip(y0..).for_each(|(o, y)| o.copy_from_slice(&m.pix[(y * m.w + x0) * 3..(y * m.w + x1) * 3]));
+        process_img(&c, &Options { pages: PageMode::Double, ..Options::default() }).unwrap().iter().map(|p| p.cut).collect::<Vec<_>>()
+    };
+    assert_eq!(look(0.0, 0.0, 1.0, 1.0), [false, false]);
+    let (wide, tall) = ((r - l) / 2.0, b - t);
+    for part in [0.2, 0.3] {
+        assert_eq!(look(l + wide * part, 0.0, 1.0, 1.0), [true, false], "left {part}");
+        assert_eq!(look(0.0, 0.0, r - wide * part, 1.0), [false, true], "right {part}");
+    }
+    for part in [0.02, 0.04] {
+        assert_eq!(look(l + wide * part, 0.0, 1.0, 1.0), [false, false], "the left margin, {part}");
+        assert_eq!(look(0.0, t + tall * part, 1.0, 1.0), [false, false], "the upper margin, {part}");
+    }
+    // Between two lines nothing shows it, but few places are.
+    let seen = (0..12).filter(|k| look(0.0, t + tall * (0.2 + 0.013 * *k as f64), 1.0, 1.0).contains(&true)).count();
+    assert!(seen >= 6, "{seen}");
+}
+
+/// Print that is smeared beyond reading passes for shade and would be cleaned away, and a photo
+/// from a file has no laser image that tells. An empty page is not called blurred, neither where
+/// the print of its other side shines through.
+#[test]
+fn a_page_is_never_lost_in_silence() {
+    let mut s = Scene::new(3000);
+    let o = Options { pages: PageMode::Double, ..Options::default() };
+    let look = |m: &Img| process_img(m, &o).unwrap();
+    let dark = |p: &Page| { let m = picture(p); m.pix.iter().filter(|&&v| v < 225).count() as f64 / m.pix.len() as f64 };
+    let still = s.shoot(false);
+    assert!(look(&still).iter().all(|p| !p.blurred));
+    for r in [15, 25] {
+        let p = look(&smear(&still, (0, s.w / 2), r));
+        assert_eq!([p[0].blurred, p[1].blurred], [true, false], "smeared by {r}");
+        assert!(dark(&p[0]) > 0.02, "what is left of the print cannot be seen: {}", dark(&p[0]));
+    }
+    let back = &s.page[1];
+    let mut ghost = smear(back, (0, back.w), 4);
+    for row in ghost.pix.chunks_exact_mut(back.w * 3) {
+        (0..back.w / 2).for_each(|x| (0..3).for_each(|c| row.swap(x * 3 + c, (back.w - 1 - x) * 3 + c)));
+        row.iter_mut().for_each(|v| *v = (236.0 - (236.0 - (*v as f64).min(236.0)) * 0.14) as u8);
+    }
+    s.page[0] = ghost;
+    let p = look(&s.shoot(false));
+    assert!(p.iter().all(|p| !p.blurred), "print that shines through is not blurred");
+    s.page[0].pix.fill(236);
+    assert!(look(&s.shoot(false)).iter().all(|p| !p.blurred), "nor is nothing");
+}

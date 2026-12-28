@@ -88,7 +88,7 @@ fn main() {
     if !l.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
         fail("refusing to listen beyond this computer", window);
     }
-    let a = app::api::App::start(root, open, app::api::Desk { show: os::show, open: os::open, trash: os::trash }, l, app::reader::setup()).unwrap_or_else(|e| fail(&e, window));
+    let a = app::api::App::start(root, open, app::api::Desk { show: os::show, open: os::open, trash: os::trash, folder: if window { os::chooser() } else { None } }, l, app::reader::setup()).unwrap_or_else(|e| fail(&e, window));
     let _ = APP.set(a.clone());
     if window {
         os::window(&a);

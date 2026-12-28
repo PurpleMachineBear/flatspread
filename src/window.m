@@ -54,13 +54,20 @@
 	return NSTerminateLater;
 }
 - (void)gone { [NSApp replyToApplicationShouldTerminate:YES]; }
-// The page knows what was done last.
-- (void)undone:(id)s { [self.web evaluateJavaScript:@"fromMenu(false)" completionHandler:nil]; }
-- (void)redone:(id)s { [self.web evaluateJavaScript:@"fromMenu(true)" completionHandler:nil]; }
-// The size of everything, for tired eyes.
-- (void)plain:(id)s { self.web.pageZoom = 1; }
-- (void)larger:(id)s { self.web.pageZoom = MIN(self.web.pageZoom * 1.1, 2.5); }
-- (void)smaller:(id)s { self.web.pageZoom = MAX(self.web.pageZoom / 1.1, .6); }
+// The page does what the menus say, as far as it can at the moment. Else it is done here, if anything.
+- (void)page:(NSString *)what or:(void (^)(void))else1 {
+	[self.web evaluateJavaScript:[NSString stringWithFormat:@"fromMenu('%@')", what] completionHandler:^(id did, NSError *e) { if (else1 && ![did isEqual:@YES]) else1(); }];
+}
+- (void)undone:(id)s { [self page:@"undo" or:nil]; }
+- (void)redone:(id)s { [self page:@"redo" or:nil]; }
+- (void)settings:(id)s { [self page:@"settings" or:nil]; }
+- (void)newBook:(id)s { [self page:@"new" or:nil]; }
+- (void)import:(id)s { [self page:@"import" or:nil]; }
+- (void)export:(id)s { [self page:@"export" or:nil]; }
+// The size of the page one looks at, or else that of everything, for tired eyes.
+- (void)plain:(id)s { [self page:@"fit" or:^{ self.web.pageZoom = 1; }]; }
+- (void)larger:(id)s { [self page:@"larger" or:^{ self.web.pageZoom = MIN(self.web.pageZoom * 1.1, 2.5); }]; }
+- (void)smaller:(id)s { [self page:@"smaller" or:^{ self.web.pageZoom = MAX(self.web.pageZoom / 1.1, .6); }]; }
 - (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)p initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
 	NSOpenPanel *o = [NSOpenPanel openPanel];
 	o.allowsMultipleSelection = p.allowsMultipleSelection;
@@ -89,6 +96,29 @@ const char *moveToTrash(const char *path) {
 	}
 }
 
+// Asks for a folder, beginning at this one, and waits for the answer. Not for the main thread.
+const char *chooseFolder(const char *from, const char *ok) {
+	__block char *to = NULL;
+	@autoreleasepool {
+		NSURL *at = [NSURL fileURLWithFileSystemRepresentation:from isDirectory:YES relativeToURL:nil];
+		NSString *name = @(ok);
+		dispatch_semaphore_t done = dispatch_semaphore_create(0);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NSOpenPanel *o = [NSOpenPanel openPanel];
+			o.canChooseFiles = NO;
+			o.canChooseDirectories = o.canCreateDirectories = YES;
+			o.directoryURL = at;
+			o.prompt = name;
+			[o beginSheetModalForWindow:((PLDelegate *)NSApp.delegate).win completionHandler:^(NSModalResponse r) {
+				if (r == NSModalResponseOK && o.URL) to = strdup(o.URL.fileSystemRepresentation);
+				dispatch_semaphore_signal(done);
+			}];
+		});
+		dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+	}
+	return to;
+}
+
 // The languages the user reads, best first, between commas.
 const char *systemLanguages(void) {
 	@autoreleasepool { return strdup([[NSLocale preferredLanguages] componentsJoinedByString:@","].UTF8String); }
@@ -107,6 +137,11 @@ void runWindow(const char *url, const char *const *texts, void (*quit)(void), ch
 		d.choice = @[@(texts[16]), @(texts[17])];
 		NSApp.delegate = d;
 		NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@(texts[2])];
+		NSMenu *file = [[NSMenu alloc] initWithTitle:@(texts[19])];
+		item(file, @(texts[20]), @selector(newBook:), @"n");
+		item(file, @(texts[21]), @selector(import:), @"o");
+		item(file, @(texts[22]), @selector(export:), @"e");
+		item(app, @(texts[18]), @selector(settings:), @",");
 		item(app, @(texts[0]), @selector(hide:), @"h");
 		item(app, @(texts[1]), @selector(terminate:), @"q");
 		item(edit, @(texts[3]), @selector(undone:), @"z");
@@ -123,7 +158,7 @@ void runWindow(const char *url, const char *const *texts, void (*quit)(void), ch
 		item(view, @(texts[12]), @selector(smaller:), @"-");
 		item(win, @(texts[14]), @selector(performMiniaturize:), @"m");
 		item(win, @(texts[15]), @selector(performClose:), @"w");
-		for (NSMenu *m in @[app, edit, view, win]) { NSMenuItem *i = [NSMenuItem new]; i.submenu = m; [bar addItem:i]; }
+		for (NSMenu *m in @[app, file, edit, view, win]) { NSMenuItem *i = [NSMenuItem new]; i.submenu = m; [bar addItem:i]; }
 		NSApp.mainMenu = bar;
 		NSApp.windowsMenu = win;
 		[NSApp run];

@@ -64,7 +64,9 @@ is compiled in.
    the offsets do not agree, so that pictures stay as they are. In the same way margins, frames
    and rules are set upright (`Sheet::plumb`). What text shows about the paper between the lasers
    changes little from page to page, so a page without text starts from what the pages near it
-   have in common (`core/shape.rs`). A statistical model of the whole book, which also weighs how much
+   have in common (`core/shape.rs`). A page passes on only what its own text shows, never what it was
+   lent: before that was so, errors added up, and in a real book of 151 captures the last pages were
+   off by 4 pixels on average and by 41 at worst (now 0.6 and 11). A statistical model of the whole book, which also weighs how much
    alike the laser lines are, was tried on 518 pages whose text was hidden from it: 0.12 mm off
    instead of 0.13 on average, 0.20 instead of 0.25 for the worst tenth. That is less than a pixel,
    so it was left out.
@@ -82,12 +84,16 @@ is compiled in.
    with what goes on below: what lies on both sides of the finger, a band that runs out of the
    page, or the ground around it. A hand that hides much of a page stays, told from a printed
    picture by the arm that reaches in from outside the view. A page is flagged if they may cover
-   text, or if the photo is blurred compared with the laser picture. A blurred page keeps its tones:
+   text, if the photo is blurred compared with the laser picture, if print goes on where the photo
+   ends (strokes with paper between them, right at its border), or if the file of the photo ends
+   too early or is damaged: what is missing would else just be white. A blurred page keeps its tones:
    smeared print is so pale that it would be cleaned away as paper.
    Pencil and pale lines are told from what shines through the paper by their sharpness, as the
    other side is blurred by the paper itself; black and white pages use the same judgement. Dust is
    a lone mark with less ink than any character, in square millimetres. A photo is blurred if it
-   is less sharp than the laser picture in one direction, as a moved page is.
+   is less sharp than the laser picture in one direction, as a moved page is. A photo from a file has
+   no laser picture, and a hand may have moved in both; a page is blurred as well if nothing on it is
+   sharp, nor its outline. An empty page has a sharp outline.
    At the border, what is dark or shaded all the way out is junk and goes; what has paper around
    it, or runs in from the border as a line, is print and stays (`clean::tidy`). A line down the
    side is a printed rule if it is black, upright, straight and of one width, and the gutter if
@@ -96,15 +102,16 @@ is compiled in.
    there was never printed, and what is burnt out in the photo but dark there is taken from it
    (`core/glare.rs`). A retake with the book moved a little shows what is still missing: both
    pages are flat by then, so the older one only needs a small shift and stretch, measured on the
-   print around the gap, to fill it. Where that print does not agree, as on another page, nothing
-   is taken over (`core/mend.rs`).
+   print around the gap, to fill it. Where that print does not agree, nothing is taken over, nor
+   where the rest of the page is another one: two pages may share a picture (`core/mend.rs`).
 
 None of the steps asks what kind of book it is. Some of their limits follow from geometry, some
 were measured on this scanner (the lamps, the noise, the white balance), and some are tuned: how
 even a tint has to be, how large a picture is at least, how much evidence makes a second sheet.
 These were set on five books and tried on simulated ones and on photos altered in many ways, not
 on every book there is; a photo that goes wrong is welcome as a report. The size of the paper is known from the height of
-the camera, so PDFs print in the original size. Scans of one book differ by a few millimetres in
+the camera, so PDFs print in the original size. Photos from files mostly do not say it: their pages
+are as high as those of known size, or else as one another. Scans of one book differ by a few millimetres in
 how much of the gutter can be seen; in a PDF they lie on sheets of one size, each at its outer
 edge (`pdf::alike`).
 
@@ -124,14 +131,46 @@ disk refuses stays in memory, is said in the window, and is tried again. Removed
 system's trash when the app ends; until then the removal can be undone. Exports run on their own and
 do not wait for the text recognition of other books. A file gets the pages as they were when its
 export began: whatever is made again or removed meanwhile stays on disk until it is done.
+They go into a folder that may be somebody's desktop, so nothing there may be harmed
+(`library::put_new`): a name is taken by making something new with it, which the system lets only
+one do, the file is written beside it as `.tmp`, and then takes the place of what holds its name.
+Which folder it is can only be chosen in the system's own panel, never by a request to the server;
+if that folder is away, as with its disk, it is not made anew.
 
 Which pages are left out of exports, or are fine as they are, is noted by the half of the photo they
 lie in, so that it holds when the order changes, the photo is turned, or has one page for a while.
+What is fine is noted with the reason that was shown (`book::accept`): fingers beside the text say
+nothing about a page that is missing before it, which may be known only later.
 There is one order of all photos of a book, and those that were removed keep their place in it
 (`Book::rearrange`). So they come back to the right place whatever happened to the pages around
 them, and an undo only has to bring back that order. When pages move to another book, both books
 change in one step.
+
+The numbers printed on the pages say where some are missing (`app/numbers.rs`). They are those of
+the paper: they still count while a page is made again in other colors, when it was turned on its
+side, and when it is left out of the export. However large a jump is, it is told, unless the book
+goes on where it was before a part with numbers of its own. What stands over the live picture is worked out anew
+from the book each time, not kept as words, so that it cannot name a page that has moved since.
+
 [Verification](verification.md) says which of this is checked for every order of events.
+
+## Selecting
+
+What is selected is a photo, with both of its pages, since only so can it be moved, removed or taken
+again. What concerns one page alone is done at that page. A click beside the pages ends the
+selection, a frame drawn from there makes one, and a click that just misses a photo is meant for it.
+
+The right button of the mouse, or the key for it, shows what can be done with a photo, or with all
+that is selected if it is one of these. It offers nothing that cannot be found elsewhere as well.
+
+## Looking through
+
+In the viewer the wheel turns the pages. A touchpad sends dozens of small steps for one push and
+goes on for a second after the fingers have left, so what counts is not the way but the speed
+(`push` in `ui/app.js`): one push is one photo until it slows down and speeds up again. Enlarged, the wheel
+first moves the page; at its end another push turns to the next one, at the same distance from the
+left. When the viewer is closed, the list goes to the page that one saw last and points to it. A
+mere look at the last capture moves nothing, as one goes on scanning then.
 
 ## Undo
 

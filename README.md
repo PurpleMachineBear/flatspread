@@ -48,12 +48,16 @@ Also good to know:
 - Pencil, pale ruled lines and tints stay; what shines through from the other side of the paper goes.
 - Export the whole book or only the pages you select: PDF in full quality or as a small file (about
   150 dpi), or one JPEG per page. Leave out, remove or rearrange pages, or move them to another book,
-  many at a time if you like: press Select, then click them.
+  many at a time if you like: draw a frame around them with the mouse, or press Select and click them.
+  The two pages of a photo are selected together; one page alone is left out by the button on it.
+  The right mouse button shows what else can be done with a page.
 - Any page, or all that are selected, can have its own colors and be turned by itself; “Original”
   keeps the color of the paper. Pages can be worked on by keyboard alone, and what happens is
   announced to screen readers. Every step can be undone and redone, and removed pages wait in a list
   from which they can be put back.
-- See a page beside the photo it came from. Enlarged, both show the same place and move together.
+- See a page beside the photo it came from. Enlarged, both show the same place and move together. The
+  wheel turns the pages, and Ctrl or ⌘ with the wheel, or a pinch, enlarges them.
+- Drag the lines between the live picture, the last capture and the pages to give each the room you want.
 - Margins upright, covers and picture pages flat as well, and all pages of a book on one size.
 - Searchable PDF in the original paper size. Chinese, English and Japanese are recognized on your
   computer, at about three pages a second.
@@ -62,7 +66,8 @@ Also good to know:
 - The photos are always kept. A book is a plain folder; change a setting and the whole book is made
   again without scanning it again. If the disk is full, photos and changes wait in memory, the window
   says so, and they are saved as soon as there is room.
-- Projector mode with turn, zoom, freeze and pen. Without a scanner, drop photos into the window: JPEG,
+- Projector mode with turn, zoom, freeze and pen. Without a scanner, drop photos into the window, between two pages
+  if they belong there: JPEG,
   or whatever else the system can show, such as PNG, and HEIC on a Mac.
 - The interface speaks English, 繁體中文 and 简体中文.
 
@@ -178,7 +183,7 @@ your distribution has it, unpack a release and name its library:
 4. Look at the pages marked for a retake, then export.
 
 Books are in `~/Flatspread`: `raw` holds the photos, which are never changed, and `pages` the results.
-PDFs go to `~/Flatspread/exports`.
+PDFs go to `~/Flatspread/exports`, or to a folder that you choose when you export. Nothing that is there is ever written over.
 
 To try it without a scanner, run `build/flatspread -simulate demo` on Linux or
 `build/Flatspread.app/Contents/MacOS/Flatspread -simulate demo` on macOS.
@@ -192,7 +197,8 @@ To try it without a scanner, run `build/flatspread -simulate demo` on Linux or
 ## Develop
 
 `cargo test --release` runs all tests, without a scanner. `node tests/ui.mjs target/release/flatspread demo`
-drives the whole interface in Chrome (Node 22 or later, no packages), and `node tests/walk.mjs target/release/flatspread demo`
+drives the whole interface in Chrome (Node 22 or later, no packages), `node tests/window.mjs target/release/flatspread demo`
+tries it in the window of the Mac app with its menus, and `node tests/walk.mjs target/release/flatspread demo`
 wanders through it at random. That nothing gets lost or mixed up is also checked for every order of events, as far as
 a computer can go through them: see [what is proven, and what is tried](docs/verification.md). Changes to books, files,
 threads or undo come with such a check. See also [how it works](docs/design.md) and

@@ -196,6 +196,37 @@ impl Way {
     }
 }
 
+/// Whether both show the same page, by blocks all over it: two pages may share a picture or a frame
+/// that a gap lies in, but not all their text. `at` gives the way for a shift from where the pages
+/// as a whole fit best, around the middle of a block. `None` if there is too little print to tell.
+fn same(coarse: &(Low, Low), fine: &(Low, Low), at: &(dyn Fn(f64, f64, (f64, f64)) -> Way + Sync)) -> Option<bool> {
+    const BLOCK: usize = 192; // in pixels: some lines of text
+    let (w, h) = (coarse.0.w * 8 / BLOCK, coarse.0.h * 8 / BLOCK);
+    let some: Vec<(usize, usize)> = (0..h).flat_map(|j| (0..w).map(move |i| (i, j))).filter(|(i, j)| (i + j) % 2 == 0).collect();
+    let fits = par::map(some.len(), |k| {
+        let (x0, y0) = (some[k].0 * BLOCK, some[k].1 * BLOCK);
+        let mid = ((x0 + BLOCK / 2) as f64, (y0 + BLOCK / 2) as f64);
+        let on = |a: &Low, q: usize| (y0 / q..(y0 + BLOCK) / q).flat_map(|j| (x0 / q..(x0 + BLOCK) / q).map(move |i| (i, j))).filter(|(i, j)| a.v[j * a.w + i].is_finite()).collect::<Vec<_>>();
+        let (a, b) = coarse;
+        let seen = on(a, 8);
+        let all = vec![1.0; BLOCK * BLOCK / 16];
+        if seen.len() < BLOCK * BLOCK / 128 || at(0.0, 0.0, mid).agree(a, b, &seen, &all[..seen.len()], 8)?.1 < 12.0 {
+            return None; // hidden, or blank
+        }
+        let near = (-4..=4).flat_map(|y| (-4..=4).map(move |x| at((x * 8) as f64, (y * 8) as f64, mid)));
+        let mut way = near.filter_map(|way| Some((way.agree(a, b, &seen, &all[..seen.len()], 8)?.0, way))).max_by(|a, b| a.0.total_cmp(&b.0))?.1;
+        way.refine(a, b, &seen, &all[..seen.len()], 8);
+        let (a, b) = fine;
+        let seen = on(a, 4);
+        way.refine(a, b, &seen, &all[..seen.len()], 4);
+        Some(way.agree(a, b, &seen, &all[..seen.len()], 4)?.0)
+    });
+    let fits: Vec<f64> = fits.into_iter().flatten().collect();
+    // The lowest quarter of the blocks ends at 0.92 or more on real retakes, at 0.86 on small print
+    // without a laser, and at 0.52 or less on other pages, also those that share a picture.
+    (fits.len() >= 4).then(|| 4 * fits.iter().filter(|r| **r > 0.65).count() >= 3 * fits.len())
+}
+
 /// Fills the gaps of `new` with what `old` shows there.
 pub fn mend(new: &mut Sight, old: &Sight) {
     let ((w, h), (ow, _)) = (Sight::cells(&new.m), Sight::cells(&old.m));
@@ -225,6 +256,9 @@ pub fn mend(new: &mut Sight, old: &Sight) {
     let Some((whole, x, y)) = best(&at, REACH, &a, &b, &all, &vec![1.0; all.len()], CELL) else { return };
     let (x, y) = ((x * CELL as isize) as f64, (y * CELL as isize) as f64);
     let levels = [(CELL, (a, b)), (8, low(8)), (4, low(4))];
+    if same(&levels[1].1, &levels[2].1, &|i, j, mid| start(mid, x + i, y + j)) == Some(false) {
+        return;
+    }
     let mut filled = vec![None; w * h];
     let mut ways: Vec<Way> = Vec::new();
     for gap in components(&hidden, w, h) {

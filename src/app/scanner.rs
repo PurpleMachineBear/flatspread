@@ -112,6 +112,7 @@ pub struct Scanner {
     pub state: Mutex<State>,
     wake: Condvar, // a new frame, or the end of the connection
     saving: Mutex<()>,
+    starting: Mutex<()>, // a book for photos that have none
     lib: Arc<Library>,
     changes: Arc<Changes>,
     open: Opener,
@@ -119,7 +120,7 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new(lib: Arc<Library>, open: Opener, changes: Arc<Changes>) -> Arc<Scanner> {
-        Arc::new(Scanner { state: Mutex::default(), wake: Condvar::new(), saving: Mutex::default(), lib, changes, open })
+        Arc::new(Scanner { state: Mutex::default(), wake: Condvar::new(), saving: Mutex::default(), starting: Mutex::default(), lib, changes, open })
     }
 
     pub fn connect(self: &Arc<Self>) {
@@ -275,7 +276,7 @@ impl Scanner {
             if !was.is_empty() && was != book {
                 lock(&self.state).book = was; // only the one asked for is gone
             }
-            book = self.new_book().map_err(|e| e.msg)?;
+            book = if u.book.is_empty() { self.some_book() } else { self.new_book() }.map_err(|e| e.msg)?;
         }
         let place = if !u.replace.is_empty() { Place::Of(&u.replace) } else if !u.before.is_empty() { Place::Before(&u.before) } else { Place::End };
         let new = self.lib.add(&book, &u.photo, place, true, wait).map_err(|e| e.msg)?;
@@ -375,8 +376,23 @@ impl Scanner {
         s.taking() && (s.landing.as_deref() == Some(book) || s.pending.as_ref().is_some_and(|p| p.book == book)) || s.unsaved.iter().any(|u| u.book == book)
     }
 
-    /// Starts a book for captures that have none yet.
-    pub fn new_book(&self) -> Result<String, Fail> {
+    /// The book for a photo that is meant for none: the one that captures go to. Without one, a new
+    /// one starts, and only one, however many photos ask at the same time.
+    pub fn some_book(&self) -> Result<String, Fail> {
+        let _one = lock(&self.starting);
+        let now = lock(&self.state).book.clone();
+        if self.lib.snapshot(&now).is_ok() {
+            return Ok(now);
+        }
+        let mut s = lock(&self.state);
+        if s.book == now {
+            (s.book, s.before, s.retake) = Default::default(); // it is gone
+        }
+        drop(s);
+        self.new_book()
+    }
+
+    fn new_book(&self) -> Result<String, Fail> {
         let id = self.lib.create("")?.id;
         let mut s = lock(&self.state);
         if s.book.is_empty() {

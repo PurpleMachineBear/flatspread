@@ -94,11 +94,19 @@ mod mac {
             fn useLanguage(l: *const c_char);
             fn showAlert(text: *const c_char);
             fn moveToTrash(path: *const c_char) -> *const c_char;
+            fn chooseFolder(from: *const c_char, ok: *const c_char) -> *const c_char;
         }
         pub fn trash(p: &std::path::Path) -> Result<(), String> {
             let p = CString::new(p.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
             let e = unsafe { moveToTrash(p.as_ptr()) };
             if e.is_null() { Ok(()) } else { Err(unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()) }
+        }
+        /// Waits until somebody has chosen a folder in the window, or thought better of it.
+        pub fn folder(from: &std::path::Path) -> Option<std::path::PathBuf> {
+            use std::os::unix::ffi::OsStrExt;
+            let (from, ok) = (CString::new(from.as_os_str().as_bytes()).ok()?, CString::new(say(["Choose", "選擇", "选取"])).ok()?);
+            let to = unsafe { chooseFolder(from.as_ptr(), ok.as_ptr()) };
+            (!to.is_null()).then(|| std::ffi::OsStr::from_bytes(unsafe { CStr::from_ptr(to) }.to_bytes()).into())
         }
         static QUIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
         extern "C" fn quit() {
@@ -135,6 +143,11 @@ mod mac {
                 ["Close", "關閉", "关闭"],
                 ["Go Back", "返回", "返回"],
                 ["Quit Anyway", "仍要結束", "仍要退出"],
+                ["Settings…", "設定…", "设置…"],
+                ["File", "檔案", "文件"],
+                ["New Book…", "新增書本…", "新建书本…"],
+                ["Import Photos…", "匯入照片…", "导入照片…"],
+                ["Export…", "匯出…", "导出…"],
             ]
             .map(|t| CString::new(say(t)).unwrap_or_default());
             let l = CString::new(now()).unwrap_or_default();
@@ -157,6 +170,9 @@ mod mac {
         pub fn trash(_: &std::path::Path) -> Result<(), String> {
             Ok(())
         }
+        pub fn folder(_: &std::path::Path) -> Option<std::path::PathBuf> {
+            None
+        }
         pub fn languages() -> Vec<String> {
             Vec::new()
         }
@@ -178,6 +194,10 @@ mod mac {
     }
     pub fn trash(p: &Path) -> Result<(), String> {
         cocoa::trash(p)
+    }
+    /// How to ask for a folder
+    pub fn chooser() -> Option<fn(&Path) -> Option<std::path::PathBuf>> {
+        Some(cocoa::folder)
     }
     fn run(c: &mut Command) {
         if let Ok(mut c) = c.spawn() {
@@ -318,6 +338,30 @@ mod other {
     }
     pub fn open(p: &Path) {
         run(command("xdg-open").arg(p));
+    }
+    /// How to ask for a folder, if one of the two programs for that is here.
+    pub fn chooser() -> Option<fn(&Path) -> Option<std::path::PathBuf>> {
+        let has = |name: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
+        if has("zenity") {
+            Some(|from| answer(command("zenity").args(["--file-selection", "--directory"]).arg(format!("--filename={}/", from.display()))))
+        } else if has("kdialog") {
+            Some(|from| answer(command("kdialog").arg("--getexistingdirectory").arg(from)))
+        } else {
+            None
+        }
+    }
+    /// The path that a program prints, unless it was cancelled
+    fn answer(c: &mut Command) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        let o = c.stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+        let p = o.stdout.strip_suffix(b"\n").unwrap_or(&o.stdout);
+        (!p.is_empty()).then(|| std::ffi::OsStr::from_bytes(p).into())
+    }
+    #[test]
+    fn a_folder_may_have_any_name_and_none_is_an_answer() {
+        let ask = |sh: &str| answer(command("sh").arg("-c").arg(sh));
+        assert_eq!(ask("printf '/a b/\\n\n'"), Some("/a b/\n".into()));
+        assert_eq!((ask("exit 1"), ask("echo /x; exit 1"), ask(":")), (None, None, None));
     }
     pub fn trash(p: &Path) -> Result<(), String> {
         let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).filter(|d| d.is_absolute());

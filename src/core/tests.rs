@@ -4,6 +4,7 @@ use super::img::*;
 use super::laser::{self, Relief, Rig, LINES};
 use super::layout::*;
 use super::pipeline::*;
+use super::shape::Shape;
 use super::Options;
 use crate::{jpeg, par};
 use std::f64::consts::PI;
@@ -910,6 +911,21 @@ fn a_retake_shows_what_a_lamp_hid() {
     assert!(glare && differ(&same) <= bad * 11 / 10, "hidden in both");
     let (stray, glare) = other(0.03, 5, (0.74, 0.5));
     assert!(glare && *stray.pix == *alone.pix, "another page was taken over");
+    // Two pages of a book may share a picture, and it may be there that something is hidden.
+    let mut s = Scene::new(W);
+    s.tilt = 0.03;
+    s.page = [1, 2].map(|k| pseudo_page(s.pw as usize, s.ph as usize, k));
+    let (w, h) = (s.pw as usize, s.ph as usize);
+    for (k, page) in s.page.iter_mut().enumerate() {
+        let other = pseudo_page(w, h, 5 + k as u64);
+        for y in (0..h).filter(|y| !(h / 8..h * 5 / 8).contains(y)) {
+            page.pix[y * w * 3..][..w * 3].copy_from_slice(&other.pix[y * w * 3..][..w * 3]);
+        }
+    }
+    let m = s.shoot(false);
+    let old = jpeg::encode(&m.pix, m.w, m.h, 3, 92).unwrap();
+    let (mixed, glare) = look(&hidden, &|k| (k == 0).then(|| (old.clone(), None)));
+    assert!(glare && *mixed.pix == *alone.pix, "a page that shares a picture was taken over");
 }
 
 /// The fast ways to grow a mask, find regions and take means do what the plain ones would.
@@ -949,4 +965,34 @@ fn masks_regions_and_means_match_the_plain_way() {
             }
         }
     }
+}
+
+/// Whatever was lent to a page, it passes on only what it shows by itself. Else small errors add
+/// up through a book: after 220 captures, lines were bent by up to 100 pixels.
+#[test]
+fn what_a_page_lends_does_not_depend_on_what_was_lent_to_it() {
+    let read = |f: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("demo").join(f)).unwrap();
+    let mut lent = 0;
+    for k in 0..3 {
+        let (jpg, laser) = (read(&format!("{k}.jpg")), read(&format!("{k}.laser.jpg")));
+        let make = |near: &[Shape]| process(&jpg, Some(&laser), None, near, &|_| None, &Options::default()).unwrap().0;
+        let alone = make(&[]);
+        let own: Vec<Shape> = alone.iter().filter_map(|p| p.shape.clone()).collect();
+        // The same paper, but bent in some other way
+        let wild = |s: &Shape, by: f32| {
+            let mut b = s.save(1);
+            for (i, v) in b[16..].chunks_exact_mut(4).enumerate() {
+                let old = f32::from_le_bytes(v.try_into().unwrap());
+                v.copy_from_slice(&(old + by * (i % 7) as f32 / 7.0).to_le_bytes());
+            }
+            Shape::read(&b, 1).unwrap()
+        };
+        for by in [0.0005, 0.003, -0.01] {
+            let near: Vec<Shape> = own.iter().flat_map(|s| [wild(s, by), wild(s, by)]).collect();
+            let bent = make(&near);
+            lent += bent.iter().zip(&alone).filter(|(b, a)| b.jpeg != a.jpeg).count();
+            assert!(bent.iter().map(|p| &p.shape).eq(alone.iter().map(|p| &p.shape)), "photo {k}, lent {by}");
+        }
+    }
+    assert!(lent > 0, "nothing was lent, so this says nothing");
 }

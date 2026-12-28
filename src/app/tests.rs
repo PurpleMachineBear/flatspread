@@ -63,8 +63,13 @@ fn start_in(dir: Dir, open: Opener) -> Client {
 fn start_reading(dir: Dir, open: Opener, reading: Option<reader::Setup>) -> Client {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let host = l.local_addr().unwrap().to_string();
-    let app = App::start(dir.0.clone(), open, Desk { show: |_| {}, open: |_| {}, trash }, l, reading).unwrap_or_else(|e| panic!("{e}"));
+    let app = App::start(dir.0.clone(), open, Desk { show: |_| {}, open: |_| {}, trash, folder: Some(elsewhere) }, l, reading).unwrap_or_else(|e| panic!("{e}"));
     Client { app, host, dir }
+}
+/// Somebody who wants another folder at first, and later changes their mind.
+fn elsewhere(from: &std::path::Path) -> Option<PathBuf> {
+    let to = from.with_file_name("mine");
+    (from.ends_with("exports") && fs::create_dir_all(&to).is_ok()).then_some(to)
 }
 /// Like the real trash, takes the folder away and keeps it.
 fn trash(p: &std::path::Path) -> Result<(), String> {
@@ -180,6 +185,68 @@ fn book_lifecycle() {
     assert_eq!(l.list().iter().map(|b| b.pages).collect::<Vec<_>>(), [2]);
     assert!(!c.dir.0.join(&id).join(".working").exists());
     l.close();
+}
+
+/// The number printed on a page is the same in other colours: what is to be checked does not get
+/// fewer for a while and more again, whenever one looks.
+#[test]
+fn numbers_stay_while_pages_are_made_again() {
+    let c = start(none());
+    let id = c.book("n");
+    (0..4).for_each(|i| drop(c.import(&id, &sheet(i * 30))));
+    let b = c.wait(&id, done(4));
+    for (s, n) in b.shots.iter().zip([10, 11, 14, 15]) {
+        let p = &s.pages[0];
+        let t = format!("{{\"lines\":[{{\"text\":\"{n}\",\"at\":[{},{},1,0,30],\"cut\":[0,20,40]}}]}}", p.w / 2, p.h * 97 / 100);
+        fs::write(c.dir.0.join(&id).join("pages").join(format!("{}_r{}_0{}", s.id, s.made, reader::EXT)), t).unwrap();
+    }
+    let look = || { let s = c.get(&format!("/api/state?book={id}")).json(); ["printed", "gaps"].map(|k| s.get(k).unwrap().write(false)) };
+    let was = look();
+    assert!(was[0].contains(":14") && was[1].contains("\"from\":11,\"to\":14"), "{was:?}");
+    for color in ["bw", "gray"] {
+        c.post(&format!("books/{id}/options"), format!("{{\"options\":{{\"color\":\"{color}\"}}}}").as_bytes());
+        while !c.wait(&id, |_| true).shots.iter().all(|s| s.status == Status::Done && s.mode == color) {
+            assert_eq!(look(), was);
+        }
+        assert_eq!(look(), was);
+    }
+    // A page beside the gap is turned, for a table that lies on its side: its number then stands at
+    // the side, where nothing or something else may be read.
+    let s = &b.shots[3];
+    let own = |o: &str| c.post(&format!("books/{id}/options"), format!("{{\"own\":[{{\"shot\":\"{}\"{o}}}]}}", s.id).as_bytes()).code;
+    for (turn, text) in [(90, "15"), (270, "S1"), (90, "77")] {
+        assert_eq!(own(&format!(",\"options\":{{\"flatten\":true,\"turn\":{turn},\"quality\":86}}")), 200);
+        let now = c.wait(&id, done(4));
+        let (now, p) = (&now.shots[3], &now.shots[3].pages[0]);
+        assert_eq!(look(), was);
+        let t = format!("{{\"lines\":[{{\"text\":\"{text}\",\"at\":[{},{},0,1,30],\"cut\":[0,20,40]}}]}}", p.w * 3 / 100, p.h / 2);
+        fs::write(c.dir.0.join(&id).join("pages").join(format!("{}_r{}_0{}", now.id, now.made, reader::EXT)), t).unwrap();
+        assert_eq!(look(), was, "{turn} {text}");
+    }
+    // Found fine at the page behind it, it stays so when that one is left out: it is not told of the
+    // next one instead. Fingers on the page have nothing to do with it.
+    let mark = |what: &str| assert_eq!(c.post(&format!("books/{id}/mark"), what.as_bytes()).code, 200);
+    let at = &b.shots[2].id;
+    mark(&format!("{{\"fine\":[\"{at}/S covered\"]}}"));
+    assert_eq!(look(), was);
+    mark(&format!("{{\"fine\":[\"{at}/11>14\"]}}"));
+    assert_eq!(look(), [was[0].clone(), "[]".into()]);
+    mark(&format!("{{\"pages\":[\"{at}/S\"],\"hidden\":true}}"));
+    assert_eq!(look()[1], "[]");
+}
+
+/// Half a photo is shown as what there is of it, in a file that every browser can show.
+#[test]
+fn a_torn_photo_is_shown_whole() {
+    let c = start(none());
+    let id = c.book("t");
+    let whole = sheet(0);
+    let (a, b) = (c.import(&id, &whole), c.import(&id, &whole[..whole.len() * 2 / 3]));
+    let made = c.wait(&id, done(2));
+    assert_eq!(made.shots.iter().map(|s| s.pages.iter().any(|p| p.torn)).collect::<Vec<_>>(), [false, true]);
+    assert!(c.get(&format!("/raw/{id}/{a}")).body == whole, "a whole photo is not touched");
+    let shown = jpeg::decode_photo(&c.get(&format!("/raw/{id}/{b}")).body).unwrap();
+    assert!(shown.3 && (shown.1, shown.2) == (1600, 1200));
 }
 
 #[test]
@@ -316,6 +383,7 @@ fn faked() -> (Arc<Fake>, Client) {
     let s: Arc<dyn Source> = f.clone();
     let c = start(Arc::new(move || Ok(s.clone())));
     c.post("scanner/connect", b"{}");
+    until("the scanner is not connected", || sys::lock(&c.app.scan.state).link == super::scanner::Link::On);
     (f, c)
 }
 
@@ -1139,6 +1207,23 @@ fn a_photo_without_a_book_starts_one() {
     c.wait(&id, done(2));
 }
 
+/// However many photos ask for a book at the same time: there is one for all of them.
+#[test]
+fn photos_without_a_book_share_one() {
+    for gone in [false, true].repeat(10) {
+        let (_f, c) = faked();
+        if gone {
+            sys::lock(&c.app.scan.state).book = "20260101-000000-000000".into();
+        }
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| assert_eq!(c.post("scanner/shoot", b"{\"book\":\"\"}").code, 200));
+            }
+        });
+        assert!(matches!(c.get("/api/state?book=").json().get("books"), Some(Json::Arr(b)) if b.len() == 1));
+    }
+}
+
 /// Pages set apart follow the settings of the book, except for what was changed on them.
 #[test]
 fn own_settings_follow_the_book() {
@@ -1319,17 +1404,27 @@ fn a_new_connection_does_not_repeat_a_page() {
 fn a_warning_can_be_dismissed() {
     let c = start(none());
     let id = c.book("x");
-    let s = c.import(&id, &sheet(0));
+    let (half, w, h) = jpeg::decode(&sheet(0), 2).unwrap();
+    let s = c.import(&id, &jpeg::encode(&half, w, h, 3, 90).unwrap());
     c.wait(&id, done(1));
-    let mark = |k: &str, v: bool| c.post(&format!("books/{id}/mark"), &list("pages", &[format!("{s}/S")], &format!(",\"{k}\":{v}"))).code;
-    assert_eq!(mark("fine", true), 200);
+    let mark = |k: &str, what: &str, more: &str| c.post(&format!("books/{id}/mark"), &list(k, &[format!("{s}/{what}")], more)).code;
     let page = |b: &Book| (b.shots[0].pages[0].fine, b.shots[0].pages[0].hidden);
+    // This photo is small. As long as nobody has said that this is fine, nothing else will do.
+    for f in ["13>20", "S blurred", "S covered", "S cut", "S glare"] {
+        assert_eq!((mark("fine", f, ""), page(&c.app.lib.snapshot(&id).ok().unwrap())), (200, (false, false)), "{f}");
+    }
+    assert_eq!(mark("fine", "S tiny", ""), 200);
     assert_eq!(page(&c.app.lib.snapshot(&id).ok().unwrap()), (true, false));
     c.app.lib.set_options(&id, "", Some(crate::core::Options { specks: false, ..Default::default() })).ok().unwrap();
     assert!(page(&c.wait(&id, |b| done(1)(b) && b.shots[0].rev == 1)).0, "forgotten when the page was made again");
-    assert_eq!((mark("fine", false), mark("hidden", true)), (200, 200));
-    assert_eq!(page(&c.app.lib.snapshot(&id).ok().unwrap()), (false, true));
-    assert_eq!(c.post(&format!("books/{id}/mark"), &list("pages", &["nothing/S".into()], ",\"fine\":true")).code, 404);
+    assert_eq!(mark("pages", "S", ",\"hidden\":true"), 200);
+    let b = c.app.lib.snapshot(&id).ok().unwrap();
+    assert_eq!((page(&b), b.shots[0].fine.join(",")), ((true, true), "13>20,L blurred,L covered,L cut,L glare,L tiny,R blurred,R covered,R cut,R glare,R tiny".into()));
+    // It can be undone, and there is nothing else that can be fine.
+    let was = |fine: &str| c.post(&format!("books/{id}/mark"), format!("{{\"was\":[{{\"shot\":\"{s}\",\"out\":[],\"fine\":[{fine}]}}]}}").as_bytes()).code;
+    assert_eq!((was("\"L covered\""), page(&c.app.lib.snapshot(&id).ok().unwrap())), (200, (false, false)));
+    assert_eq!([mark("fine", "S", ""), mark("fine", "M tiny", ""), mark("fine", "S odd", ""), mark("fine", "1>", ""), mark("fine", "a>2", ""), was("\"L\""), was("1")], [400; 7]);
+    assert_eq!(c.post(&format!("books/{id}/mark"), &list("fine", &["nothing/S tiny".into()], "")).code, 404);
 }
 
 /// The list of books shows covers; a book that goes to the trash leaves it.
@@ -1372,6 +1467,55 @@ fn the_exported_file_can_be_shown() {
     assert_eq!((go("show"), go("open")), (404, 404));
     assert_eq!(c.post(&format!("books/{id}/export"), b"{}").code, 200);
     assert_eq!((go("show"), go("open"), go("delete")), (200, 200, 404));
+}
+
+/// Exports go where somebody wants them. What is there already stays as it is, whatever it is called,
+/// and also what comes there while the export runs.
+#[test]
+fn exports_go_into_the_folder_that_was_chosen() {
+    let c = start(none());
+    let id = c.book("x");
+    c.import(&id, &sheet(0));
+    c.wait(&id, done(1));
+    let place = || PathBuf::from(c.get("/api/state").json().get("exports").and_then(|e| e.get("dir")).and_then(Json::as_str).unwrap().to_string());
+    assert_eq!(place(), c.dir.0.join("exports"));
+    // Only the panel says where, not whoever can send requests.
+    assert_eq!(c.post("settings", b"{\"exports\":\"/tmp\"}").code, 400);
+    for _ in 0..2 {
+        assert_eq!(c.post("exports/choose", b"{}").code, 200); // the second time it is cancelled
+        assert_eq!(place(), c.dir.0.join("mine"));
+    }
+    assert!(!String::from_utf8_lossy(&c.get("/").body).contains("mine"), "the path went into the page");
+    let theirs = ["x.pdf", "x.pdf.tmp", "x (3).pdf", "other.tmp"].map(|n| c.dir.0.join("mine").join(n));
+    for p in &theirs {
+        fs::write(p, "theirs").unwrap();
+    }
+    std::os::unix::fs::symlink("/nowhere", c.dir.0.join("mine/x (4).pdf")).unwrap();
+    let export = |what: &str| c.post(&format!("books/{id}/export"), what.as_bytes());
+    let made: Vec<_> = (0..2).map(|_| export("{}").str("path")).chain([export("{\"pictures\":true}").str("path")]).map(|p| p[p.rfind('/').unwrap() + 1..].to_string()).collect();
+    assert_eq!(made, ["x (2).pdf", "x (5).pdf", "x"]);
+    assert!(theirs.iter().all(|p| fs::read(p).unwrap() == b"theirs") && fs::read_link(c.dir.0.join("mine/x (4).pdf")).is_ok(), "written over");
+    assert_eq!(fs::read_dir(c.dir.0.join("mine")).unwrap().count(), 8, "something was left behind");
+    assert_eq!(c.post("exported/folder", b"{}").code, 200);
+    // It is known the next time, and nothing in it is swept away.
+    c.app.quit();
+    let d = start_in(copy_all(&c), none());
+    assert!(theirs.iter().all(|p| p.exists()));
+    assert_eq!(d.get("/api/state").json().get("exports").and_then(|e| e.get("dir")).and_then(Json::as_str), c.dir.0.join("mine").to_str());
+    // One that is away, as with its disk, is not made anew.
+    fs::rename(c.dir.0.join("mine"), c.dir.0.join("away")).unwrap();
+    assert_eq!(d.post(&format!("books/{id}/export"), b"{}").str("error"), msg::NO_FOLDER);
+    assert_eq!(d.post("exported/folder", b"{}").str("error"), msg::NO_FOLDER);
+    assert!(!c.dir.0.join("mine").exists());
+}
+
+/// A copy of the whole library
+fn copy_all(c: &Client) -> Dir {
+    let d = Dir::new();
+    for e in fs::read_dir(&c.dir.0).unwrap().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+        assert!(std::process::Command::new("cp").arg("-R").arg(e.path()).arg(&d.0).status().unwrap().success());
+    }
+    d
 }
 
 /// A copy of one book, in a library of its own.
@@ -1616,6 +1760,27 @@ fn pages_are_exported_as_pictures() {
     assert!(again.str("path").ends_with("/書-1.pdf"));
 }
 
+/// Photos that do not say how large the paper is come from any camera, in any size. Their pages are
+/// as large as one another in the PDF, and as those the scanner knows, if there are some. The file
+/// a photo comes from is known as long as the photo is.
+#[test]
+fn pages_are_as_large_whatever_camera_took_them() {
+    let c = start(none());
+    let small = |k: usize| { let (pix, w, h) = jpeg::decode(&sheet(0), k).unwrap(); jpeg::encode(&pix, w, h, 3, 90).unwrap() };
+    for sizes in [vec![1, 2, 1], vec![2, 1, 4], vec![2, 2, 1, 4, 1]] {
+        let id = c.book("x");
+        for (i, k) in sizes.iter().enumerate() {
+            c.post(&format!("books/{id}/import?name=%E9%A0%81%20{i}.jpg"), &small(*k));
+        }
+        let b = c.wait(&id, done(sizes.len()));
+        assert!(b.shots.iter().enumerate().all(|(i, s)| s.name == format!("頁 {i}.jpg")), "{:?}", b.shots);
+        let p = fs::read(c.post(&format!("books/{id}/export"), b"{}").str("path")).unwrap();
+        let boxes: Vec<Vec<f64>> = String::from_utf8_lossy(&p).split("/MediaBox").skip(1).map(|t| t[t.find('[').unwrap() + 1..t.find(']').unwrap()].split_whitespace().map(|v| v.parse().unwrap()).collect()).collect();
+        assert_eq!(boxes.len(), sizes.len());
+        assert!(boxes.iter().all(|m| (m[2] / boxes[0][2] - 1.0).abs() < 0.03 && (m[3] / boxes[0][3] - 1.0).abs() < 0.01), "{sizes:?}: {boxes:?}");
+    }
+}
+
 /// A page forgotten the first time goes where it belongs, the next one to the end, and a page
 /// that was left out of the export stays so when it is taken again.
 #[test]
@@ -1792,15 +1957,16 @@ fn changes_made_at_once_are_all_saved() {
 /// Everything known of a page and a capture is there again after a restart.
 #[test]
 fn marks_survive_a_restart() {
-    let flags = ["finger", "covered", "blurred", "glare", "laser", "hidden", "fine"];
-    let page = |on: &str| format!("{{\"side\":\"L\",\"w\":3,\"h\":4,{}}}", flags.map(|f| format!("\"{f}\":{}", f == on)).join(","));
+    let flags = ["finger", "covered", "blurred", "glare", "torn", "cut", "laser"];
+    let seen = ["finger", "covered", "laser"]; // looks fine, or is known to be so; that it failed is, too
+    let page = |on: &str| format!("{{\"side\":\"L\",\"w\":3000,\"h\":4,{},\"hidden\":true,\"fine\":{}}}", flags.map(|f| format!("\"{f}\":{}", f == on)).join(","), seen.contains(&on));
     let look = "{\"pages\":\"double\",\"color\":\"bw\",\"flatten\":true,\"fingers\":false,\"edges\":true,\"specks\":false,\"swapLR\":true,\"rotate\":90,\"turn\":180,\"quality\":70,\"trim\":0.02}";
-    let shot = format!("{{\"id\":\"20260102-115030-000001\",\"added\":\"2026-01-02T11:50:30Z\",\"status\":\"error\",\"error\":\"why\",\"pages\":[{}],\"override\":{look},\"rev\":3,\"made\":2,\"way\":90,\"ms\":90,\"dpi\":411.5,\"laser\":true,\"engine\":8,\"mode\":\"bw\",\"under\":[\"20260102-115029-000002\",\"20260102-115029-000001\"],\"out\":[\"L\"],\"fine\":[\"L\"]}}", flags.map(page).join(","));
+    let shot = format!("{{\"id\":\"20260102-115030-000001\",\"added\":\"2026-01-02T11:50:30Z\",\"status\":\"error\",\"name\":\"1.jpg\",\"error\":\"why\",\"pages\":[{}],\"override\":{look},\"rev\":3,\"made\":2,\"way\":90,\"ms\":90,\"dpi\":411.5,\"laser\":true,\"engine\":8,\"mode\":\"bw\",\"under\":[\"20260102-115029-000002\",\"20260102-115029-000001\"],\"out\":[\"L\"],\"fine\":[\"13>20\",\"L covered\",\"L error\"]}}", flags.map(page).join(","));
     let t = format!("{{\"format\":1,\"id\":\"20260102-115028-a1b2c3\",\"title\":\"x\",\"created\":\"2026-01-02T11:50:28Z\",\"options\":{look},\"shots\":[{shot}]}}");
     let b = Book::read(t.as_bytes()).unwrap();
     assert_eq!(b.write().write(false), t);
     let s = &b.shots[0];
-    let is = |k: usize| [s.pages[k].finger, s.pages[k].covered, s.pages[k].blurred, s.pages[k].glare, s.pages[k].laser, s.pages[k].hidden, s.pages[k].fine];
+    let is = |k: usize| [s.pages[k].finger, s.pages[k].covered, s.pages[k].blurred, s.pages[k].glare, s.pages[k].torn, s.pages[k].cut, s.pages[k].laser];
     (0..7).for_each(|k| assert_eq!(is(k), std::array::from_fn(|i| i == k), "{}", flags[k]));
     let o = s.over.as_ref().unwrap();
     assert!(s.status == Status::Error && s.under == ["20260102-115029-000002", "20260102-115029-000001"] && o.swap_lr && !o.fingers && o.rotate == 90 && o.turn == 180);

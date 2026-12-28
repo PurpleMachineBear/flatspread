@@ -4,7 +4,7 @@
 //! code of the app itself, not by a model of it. What bounds them is the number of photos and of
 //! steps to undo, which is small. docs/verification.md says how far each goes.
 
-use super::book::{carry, decide, dress, Book, Looks, PageInfo, Place, Shot, Status};
+use super::book::{accept, carry, decide, dress, lying, Book, Looks, PageInfo, Place, Shot, Status, FLAWS};
 use super::library::{unused, Library};
 use super::Fail;
 use crate::core::{pipeline::ColorMode, Options};
@@ -218,7 +218,7 @@ fn marks_always_stay_with_their_page() {
         turned: i64,
         back: bool,
         // What the user knows: whether the page at the left of the photo and that at the right are
-        // left out, and are fine. One page over both is so if both are.
+        // left out. One page over both is so if both are.
         out: [bool; 2],
         done: Vec<(Vec<String>, [bool; 2])>, // what held before each mark
     }
@@ -277,6 +277,52 @@ fn marks_always_stay_with_their_page() {
     let key = |s: &S| (s.two, s.turned, s.back, s.out, s.done.clone(), s.shot.out.clone(), s.shot.pages.iter().map(|p| p.hidden).collect::<Vec<_>>());
     let n = everywhere(first, key, next, rule);
     assert!(n > 1000, "only {n} states");
+}
+
+/// Only what somebody has seen is fine: a page that was found fine is marked again as soon as
+/// anything else turns out to be wrong with it, however the photo is divided or turned by then,
+/// and never for what was seen. That it could not be made again is told each time.
+#[test]
+fn only_what_was_seen_is_fine() {
+    let page = |side: &str, flaws: usize| {
+        let on = |f: &str| flaws >> FLAWS.iter().position(|x| *x == f).unwrap() & 1 == 1;
+        PageInfo { side: side.into(), blurred: on("blurred"), covered: on("covered"), glare: on("glare"), torn: on("torn"), cut: on("cut"), w: if on("tiny") { 600 } else { 900 }, ..Default::default() }
+    };
+    let failed = 1 << FLAWS.iter().position(|x| *x == "error").unwrap();
+    // The halves of the photo that a page covers which is shown as this one
+    let halves = |side: &str, way: i64| if side == "S" { vec![0, 1] } else { vec![((side == "R") != (way >= 180)) as usize] };
+    const NOW: &str = "2026-01-02T11:50:30Z";
+    let mut n = 0;
+    for (first, then) in ["L", "R", "S"].into_iter().flat_map(|a| ["L", "R", "S"].map(|b| (a, b))) {
+        for (seen, now) in (0..1 << FLAWS.len()).flat_map(|a| (0..1 << FLAWS.len()).map(move |b| (a, b))) {
+            let way = if (seen + now) % 3 == 0 { 180 } else { 0 };
+            let mut s = Shot::new("20260102-115030-000001".into(), NOW.into(), 0.0, false);
+            s.fine = vec!["13>20".into()];
+            FLAWS.iter().enumerate().filter(|f| seen >> f.0 & 1 == 1).for_each(|(_, f)| accept(&mut s.fine, &format!("{} {f}", lying(first, way))));
+            s.error = if now & failed > 0 { "why".into() } else { String::new() };
+            s.renew(vec![page(then, now)], way);
+            let covers = halves(then, way).iter().all(|h| halves(first, way).contains(h));
+            let want = now > 0 && now & !(if covers { seen } else { 0 }) == 0;
+            assert_eq!(s.pages[0].fine, want, "{first} with {seen:b}, then {then} with {now:b}");
+            // Nor does a restart change that.
+            let kept = s.fine.clone();
+            let mut b = Book::salvage(b"", "20260102-115028-a1b2c3", NOW.into(), String::new());
+            b.shots.push(s.clone());
+            let mut b = Book::read(b.write().write(false).as_bytes()).unwrap();
+            assert_eq!((&b.shots[0].fine, b.shots[0].pages[0].fine), (&kept, want));
+            s.redo();
+            assert!(s.fine.contains(&"13>20".to_string()) && s.pages[0].fine == (now & !failed > 0 && covers && now & !failed & !seen == 0));
+            s.failed("again".into(), 1);
+            assert!(!s.pages[0].fine, "a failure was not told");
+            // Taken again, it may look wrong as before, but what is missing before it is the same.
+            if seen == now {
+                b.enter(Shot::new("20260102-115031-000002".into(), NOW.into(), 0.0, false), Place::Of(&s.id));
+                assert_eq!(b.shots[0].fine, ["13>20"]);
+            }
+            n += 1;
+        }
+    }
+    assert_eq!(n, 9 << 14);
 }
 
 /// Whatever is done, undo brings back exactly the order there was before, and redo exactly the one
@@ -1001,7 +1047,7 @@ impl Desk {
                     l.add_laser(&id, &new, &photo(x), None).ok().unwrap();
                 }
                 if x == b'b' {
-                    l.mark(&id, &[(new, "L".into())], Some(true), None).ok().unwrap();
+                    l.mark(&id, &[(new, "L".into())], true, &[]).ok().unwrap();
                 }
             }
         }
@@ -1148,7 +1194,7 @@ fn each<T: Sync>(all: &[T], f: impl Fn(&T) -> Result<usize, String> + Sync) -> u
     });
     let mut bad = bad.into_inner().unwrap();
     bad.sort_by_key(|b| b.len());
-    assert!(bad.is_empty(), "{} things go wrong, such as\n{}", bad.len(), bad[..bad.len().min(5)].join("\n"));
+    assert!(bad.is_empty(), "{} things go wrong, such as\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
     n.into_inner()
 }
 
@@ -1332,4 +1378,110 @@ fn the_disk_may_be_full_from_any_step() {
     });
     println!("{n} times");
     assert!(n > 1000, "only {n}");
+}
+
+/// What is put into somebody's folder harms nothing there: neither what was there before nor what
+/// came at any moment meanwhile, whatever fails. It gets a name of its own. If it does not get
+/// there, nothing of it stays; if the app ends amid it, nothing but its own unfinished file.
+#[test]
+fn an_export_harms_nothing_that_is_there() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Is {
+        Nothing,
+        File,
+        Folder,
+        Link, // to nowhere
+    }
+    use Is::*;
+    let what = |p: &Path| match fs::symlink_metadata(p) {
+        Err(_) => String::new(),
+        Ok(m) if m.is_symlink() => "a link".into(),
+        Ok(m) if m.is_dir() => format!("a folder of {:?}", fs::read_dir(p).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>()),
+        Ok(_) => format!("a file: {}", fs::read_to_string(p).unwrap()),
+    };
+    // Somebody else, too, makes only what is not there yet.
+    fn put(p: &Path, is: Is) {
+        let _ = match is {
+            Nothing => return,
+            File => fs::File::create_new(p).and_then(|mut f| std::io::Write::write_all(&mut f, b"theirs")),
+            Folder => fs::create_dir(p).and_then(|_| fs::write(p.join("1.jpg"), "theirs")),
+            Link => std::os::unix::fs::symlink("/nowhere", p),
+        };
+    }
+    let some = |end: Option<&str>| {
+        let (root, mut n) = (Desk::folder(), 0);
+        let names: Vec<String> = ["x", "x (2)"].iter().flat_map(|x| ["", ".tmp"].map(|t| format!("{x}{}{t}", end.unwrap_or("")))).collect();
+        let mut run = |first: &[Is; 4], comes: Option<(usize, usize, Is)>, bad: Option<(usize, Kind)>| -> usize {
+            n += 1;
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir(&root).unwrap();
+            let at: Vec<PathBuf> = names.iter().map(|n| root.join(n)).collect();
+            at.iter().zip(first).for_each(|(p, is)| put(p, *is));
+            let theirs = std::rc::Rc::new(std::cell::RefCell::new(at.iter().map(|p| what(p)).collect::<Vec<_>>()));
+            if let Some((step, k, is)) = comes {
+                let (p, theirs) = (at[k].clone(), theirs.clone());
+                fault::meanwhile(Some(Box::new(move |n| {
+                    if n == step && fs::symlink_metadata(&p).is_err() {
+                        put(&p, is);
+                        theirs.borrow_mut()[k] = if is == File { "a file: theirs".into() } else if is == Link { "a link".into() } else { "a folder of [\"theirs\"]".into() };
+                    }
+                })));
+            }
+            fault::plan(bad);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::library::put_new(&root, "x", end, |tmp| {
+                    crate::sys::fill()?;
+                    let to = if end.is_some() { tmp.to_path_buf() } else { tmp.join("1.jpg") };
+                    fs::write(to, "ours")?;
+                    crate::sys::fill()?;
+                    Ok(())
+                })
+            }));
+            let steps = fault::over();
+            fault::meanwhile(None);
+            let theirs = theirs.borrow();
+            let tell = |e: &str| panic!("{e}: {names:?} were {first:?}, {comes:?} came, {bad:?}; now {:?}", at.iter().map(|p| what(p)).collect::<Vec<_>>());
+            if at.iter().zip(theirs.iter()).any(|(p, t)| !t.is_empty() && what(p) != *t) {
+                tell("something was harmed");
+            }
+            let ours: Vec<PathBuf> = fs::read_dir(&root).unwrap().flatten().map(|e| e.path()).filter(|p| at.iter().zip(theirs.iter()).all(|(q, t)| t.is_empty() || p != q)).collect();
+            let whole = if end.is_some() { "a file: ours" } else { "a folder of [\"ours\"]" };
+            match r {
+                Ok(Ok((p, ()))) if ours != [p.clone()] || what(&p) != whole || p.to_string_lossy().ends_with(".tmp") => tell("it is not there, or something else is"),
+                Ok(Err(_)) if bad.is_none() => tell("it failed for no reason"),
+                Ok(Err(_)) if !ours.is_empty() => tell("something was left behind"),
+                Err(_) if ours.iter().any(|p| what(p) == whole && !p.to_string_lossy().ends_with(".tmp")) => tell("it is there, though the app had ended"),
+                Err(_) if ours.iter().filter(|p| !p.to_string_lossy().ends_with(".tmp")).any(|p| !["a file: ", "a folder of []"].contains(&what(p).as_str())) => tell("half of it is there as if it were all"),
+                _ => {}
+            }
+            steps
+        };
+        for i in 0..256 {
+            let first = [0, 2, 4, 6].map(|k| [Nothing, File, Folder, Link][i >> k & 3]);
+            let steps = run(&first, None, None);
+            for step in 0..steps {
+                for kind in [Kind::Ends, Kind::Full, Kind::Once] {
+                    run(&first, None, Some((step, kind)));
+                }
+                for k in 0..4 {
+                    for is in [File, Folder, Link] {
+                        run(&first, Some((step, k, is)), None);
+                        // Both, where that adds anything
+                        if first.iter().all(|f| [Nothing, File].contains(f)) && is != Link {
+                            for later in step..steps + 2 {
+                                for kind in [Kind::Ends, Kind::Once] {
+                                    run(&first, Some((step, k, is)), Some((later, kind)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+        n
+    };
+    let n = some(Some(".pdf")) + some(None);
+    println!("{n} times");
+    assert!(n > 50_000, "only {n}");
 }

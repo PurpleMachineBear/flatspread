@@ -1,6 +1,6 @@
 //! The addresses the interface uses, and who may use them.
 
-use super::book::{read_options, write_options, Looks, Place};
+use super::book::{acceptable, read_options, write_options, Looks, Place};
 use super::http::{self, Body, Handler, Request, Response};
 use super::library::{is_id, Library, Marks, Wanted};
 use super::reader::Setup;
@@ -36,6 +36,7 @@ pub struct Desk {
     pub show: fn(&Path), // in the file manager
     pub open: fn(&Path),
     pub trash: fn(&Path) -> Result<(), String>,
+    pub folder: Option<fn(&Path) -> Option<PathBuf>>, // asks for a folder, beginning at this one, if that is possible here
 }
 
 pub struct App {
@@ -46,7 +47,7 @@ pub struct App {
     changes: Arc<Changes>,
     host: String,
     desk: Desk,
-    exported: Mutex<Option<PathBuf>>, // the newest PDF
+    exported: Mutex<(usize, Option<PathBuf>)>, // how many exports are done, and the newest one
     quit: Once,
 }
 
@@ -127,6 +128,11 @@ impl App {
         self.lib.unsaved().then(|| m.to_string())
     }
 
+    /// Where exports go
+    fn exports(&self) -> PathBuf {
+        self.settings.exports().unwrap_or_else(|| self.lib.root.join("exports"))
+    }
+
     fn same(&self, t: &str) -> bool {
         let (a, b) = (t.as_bytes(), self.token.as_bytes());
         a.len() == b.len() && a.iter().zip(b).fold(0, |d, (a, b)| std::hint::black_box(d | (a ^ b))) == 0
@@ -174,9 +180,13 @@ impl App {
                 Ok(obj([("was", obj([look(was.all), ("own", Json::Arr(own))]))]))
             }
             ("POST", ["books", b, "import"]) => {
-                let before = r.query("before");
-                let new = self.lib.add(b, &r.body, if before.is_empty() { Place::End } else { Place::Before(before) }, false, Duration::ZERO)?;
-                Ok(obj([("id", new.id.into())]))
+                let at = match (r.query("before"), r.query("replace")) {
+                    ("", "") => Place::End,
+                    ("", id) => Place::Of(id),
+                    (id, _) => Place::Before(id),
+                };
+                let new = self.lib.add_named(r.query("name"), b, &r.body, at, false, Duration::ZERO)?;
+                Ok(obj([("id", new.id.into()), ("was", new.was.unwrap_or_default().into())]))
             }
             ("POST", ["books", b, what @ ("remove" | "restore" | "order")]) => {
                 let mut f = fields()?;
@@ -199,21 +209,24 @@ impl App {
             }
             ("POST", ["books", b, "mark"]) => {
                 let mut f = fields()?;
-                let (pages, hidden, fine, was) = (f.arr("pages"), f.has("hidden").then(|| f.bool("hidden")), f.has("fine").then(|| f.bool("fine")), f.arr("was"));
+                let (pages, hidden, fine, was) = (f.arr("pages"), f.bool("hidden"), f.arr("fine"), f.arr("was"));
                 whole(f)?;
                 if !was.is_empty() {
                     let read = |j: Json| {
                         let mut f = Fields::new(j);
-                        let m = Marks { shot: f.str("shot"), out: sides(f.arr("out"))?, fine: sides(f.arr("fine"))? };
-                        whole(f).map(|_| m)
+                        let m = Marks { shot: f.str("shot"), out: sides(f.arr("out"))?, fine: names(f.arr("fine"))? };
+                        whole(f)?;
+                        if m.fine.iter().all(|w| acceptable(w)) { Ok(m) } else { Err(wrong()) }
                     };
                     return self.lib.unmark(b, was.into_iter().map(read).collect::<Result<_, _>>()?).map(|_| ok());
                 }
                 // Named by where they lie in the photo, "capture/L", which holds whatever pages are
                 // found in it by now.
-                let place = |s: String| s.split_once('/').map(|(s, p)| (s.to_string(), p.to_string())).filter(|p| is_side(&p.1));
-                let pages = names(pages)?.into_iter().map(|s| place(s).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()?;
-                let was = self.lib.mark(b, &pages, hidden, fine)?;
+                let of = |v: Vec<Json>, fits: fn(&str) -> bool| {
+                    let two = |s: String| s.split_once('/').filter(|p| fits(p.1)).map(|(s, p)| (s.to_string(), p.to_string()));
+                    names(v)?.into_iter().map(|s| two(s).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()
+                };
+                let was = self.lib.mark(b, &of(pages, is_side)?, hidden, &of(fine, acceptable)?)?;
                 Ok(obj([("was", Json::Arr(was.into_iter().map(|m| obj([("shot", m.shot.into()), ("out", list(m.out)), ("fine", list(m.fine))])).collect()))]))
             }
             ("POST", ["books", b, "folder"]) => {
@@ -236,10 +249,13 @@ impl App {
             ("POST", ["books", b, "rescue"]) => self.lib.rescue(b).map(|_| ok()),
             ("POST", ["books", b, "export"]) => {
                 let mut f = fields()?;
-                let want = Wanted { pages: f.has("pages").then(|| places(f.arr("pages"))).transpose()?, small: f.bool("small"), pictures: f.bool("pictures"), name: f.str("name") };
+                let want = Wanted { pages: f.has("pages").then(|| places(f.arr("pages"))).transpose()?, small: f.bool("small"), pictures: f.bool("pictures"), name: f.str("name"), dir: self.settings.exports() };
                 whole(f)?;
                 let e = self.lib.export(b, &want)?;
-                *lock(&self.exported) = Some(e.path.clone());
+                {
+                    let mut done = lock(&self.exported);
+                    *done = (done.0 + 1, Some(e.path.clone()));
+                }
                 Ok(obj([("path", e.path.to_string_lossy().into_owned().into()), ("bytes", (e.bytes as i64).into()), ("pages", e.pages.into()), ("failed", e.failed.into()), ("read", e.read.into())]))
             }
             ("POST", ["exporting", "stop"]) => {
@@ -247,14 +263,28 @@ impl App {
                 Ok(ok())
             }
             ("POST", ["exported", "folder"]) => {
-                let dir = self.lib.root.join("exports");
-                fs::create_dir_all(&dir)?;
-                let new = |d: &Path| fs::read_dir(d).ok()?.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
-                (self.desk.show)(&new(&dir).unwrap_or(dir)); // the newest file in it
+                let dir = self.exports();
+                if self.settings.exports().is_none() {
+                    fs::create_dir_all(&dir)?;
+                } else if !dir.is_dir() {
+                    return Err(Fail::bad(msg::NO_FOLDER));
+                }
+                // The newest file in it, if the folder is ours, and else the one exported last
+                let new = || fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+                let last = lock(&self.exported).1.clone().filter(|p| p.parent() == Some(&dir) && p.exists());
+                (self.desk.show)(&last.or_else(|| if self.settings.exports().is_none() { new() } else { None }).unwrap_or(dir));
+                Ok(ok())
+            }
+            ("POST", ["exports", "choose"]) => {
+                let ask = self.desk.folder.ok_or_else(Fail::not_found)?;
+                if let Some(dir) = ask(&self.exports()).filter(|d| d.is_absolute() && d.is_dir()) {
+                    self.settings.set_exports(&dir)?;
+                    self.changes.bump();
+                }
                 Ok(ok())
             }
             ("POST", ["exported", what]) => {
-                let path = lock(&self.exported).clone().filter(|p| p.exists()).ok_or_else(Fail::not_found)?;
+                let path = lock(&self.exported).1.clone().filter(|p| p.exists()).ok_or_else(Fail::not_found)?;
                 match *what {
                     "show" => (self.desk.show)(&path),
                     "open" => (self.desk.open)(&path),
@@ -275,7 +305,7 @@ impl App {
                         if lock(&self.scan.state).link != Link::On {
                             return Err(Fail::bad(msg::NOT_CONNECTED));
                         }
-                        let book = if book.is_empty() { self.scan.new_book()? } else { self.lib.snapshot(&book)?.id };
+                        let book = if book.is_empty() { self.scan.some_book()? } else { self.lib.snapshot(&book)?.id };
                         self.scan.shoot(&book, &replace).map_err(Fail::bad)?;
                     }
                     _ => return Err(Fail::not_found()),
@@ -309,13 +339,19 @@ impl App {
         let broken = self.lib.broken().into_iter().map(Json::from);
         let mut v = vec![("books".to_string(), Json::Arr(books.collect())), ("scanner".into(), scanner), ("taken".into(), Json::Arr(taken)), ("binned".into(), Json::Arr(binned.collect())), ("broken".into(), Json::Arr(broken.collect()))];
         if let Ok(b) = self.lib.snapshot(book) {
-            let (gaps, reading) = self.lib.gaps(&b);
-            let gaps = gaps.into_iter().map(|(shot, page, g)| obj([("page", format!("{shot}/{page}").into()), ("from", g.from.into()), ("to", g.to.into())]));
+            let n = self.lib.numbers(&b);
+            let gaps = n.gaps.into_iter().map(|(page, g)| obj([("page", page.into()), ("from", g.from.into()), ("to", g.to.into()), ("steps", list(g.steps))]));
             v.push(("gaps".into(), Json::Arr(gaps.collect())));
-            v.push(("reading".into(), reading.into()));
+            v.push(("printed".into(), Json::Obj(n.printed.into_iter().map(|(page, n)| (page, n.into())).collect())));
+            v.push(("reading".into(), n.reading.into()));
             v.push(("order".into(), list(b.order())));
             v.push(("book".into(), b.write()));
         }
+        // A window that was opened anew while an export ran hears by the count that it is done.
+        if let (n, Some(path)) = &*lock(&self.exported) {
+            v.push(("exported".into(), obj([("n", (*n).into()), ("name", path.file_name().unwrap_or_default().to_string_lossy().into_owned().into())])));
+        }
+        v.push(("exports".into(), obj([("dir", self.exports().to_string_lossy().into_owned().into()), ("choose", self.desk.folder.is_some().into())])));
         if let Some(why) = self.lib.trouble() {
             v.push(("trouble".into(), why.into()));
         }
@@ -370,7 +406,12 @@ impl App {
                 // A page file never changes: a new revision gets a new name.
                 if size == "tile" { smaller(&file, 2) } else { image(&file) }.map(|r| r.with("Cache-Control", "private, max-age=31536000, immutable")).unwrap_or_else(missing)
             }
-            ["raw", b, s] if is_id(b) && is_id(s) => image(&self.lib.raw_path(b, s)).unwrap_or_else(missing),
+            // What a browser makes of half a file is up to it, and some show nothing at all.
+            ["raw", b, s] if is_id(b) && is_id(s) => {
+                let file = self.lib.raw_path(b, s);
+                if self.lib.torn(b, s) { smaller(&file, 1) } else { image(&file) }.unwrap_or_else(missing)
+            }
+            ["removed", b, s, "full"] if is_id(b) && is_id(s) => smaller(&self.lib.dir(b).join("removed").join(format!("{s}.jpg")), 2).unwrap_or_else(missing),
             ["removed", b, s] if is_id(b) && is_id(s) => smaller(&self.lib.dir(b).join("removed").join(format!("{s}.jpg")), 8).unwrap_or_else(missing),
             [""] => {
                 let head = format!("<html lang=\"{}\"{}>", lang::now(), self.settings.attributes());

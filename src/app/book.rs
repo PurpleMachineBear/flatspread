@@ -19,9 +19,11 @@ pub struct PageInfo {
     pub covered: bool,
     pub blurred: bool,
     pub glare: bool,
+    pub torn: bool,   // the file of the photo is damaged or ends too early
+    pub cut: bool,    // print goes on where the photo ends
     pub laser: bool,  // flattened with measured heights
     pub hidden: bool, // left out of exports
-    pub fine: bool,   // somebody looked at the warning and found nothing wrong
+    pub fine: bool,   // something looks wrong with it, but somebody looked at all of that and found it fine
     pub mode: String, // its colour mode, if not that of the capture
     pub extra: Extra,
 }
@@ -36,6 +38,7 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shot {
     pub id: String,
+    pub name: String, // of the file it was imported from
     pub added: String,
     pub status: Status,
     pub error: String,
@@ -53,7 +56,7 @@ pub struct Shot {
     pub moves: i64, // how often it went to another book; see `one_place`
     pub under: Vec<String>, // captures this one took the place of, the latest first
     pub out: Vec<String>, // the halves of the photo whose pages are left out of exports, whatever pages there are now
-    pub fine: Vec<String>, // and those that are fine although they do not look it
+    pub fine: Vec<String>, // what somebody looked at and found fine; see `accept`
     pub extra: Extra,
 }
 
@@ -210,10 +213,23 @@ pub fn dress(b: &mut Book, gone: &mut [&mut Shot], new: Looks) -> Looks {
     old
 }
 
+/// What can look wrong with a page, apart from its number.
+pub const FLAWS: [&str; 7] = ["blurred", "covered", "glare", "torn", "cut", "tiny", "error"];
+
 impl PageInfo {
+    /// So small that print can hardly be read: some 80 dots to the inch
+    fn tiny(&self) -> bool {
+        (1..700).contains(&self.w.max(self.h))
+    }
+    /// What looks wrong, where the capture could not be made again if it `failed`
+    fn flaws(&self, failed: bool) -> impl Iterator<Item = &'static str> {
+        let is = [self.blurred, self.covered, self.glare, self.torn, self.cut, self.tiny(), failed];
+        FLAWS.into_iter().zip(is).filter(|f| f.1).map(|f| f.0)
+    }
     fn read(j: Json) -> Option<PageInfo> {
         let mut f = Fields::new(j);
-        let p = PageInfo { side: f.str("side"), w: f.int("w"), h: f.int("h"), finger: f.bool("finger"), covered: f.bool("covered"), blurred: f.bool("blurred"), glare: f.bool("glare"), laser: f.bool("laser"), hidden: f.bool("hidden"), fine: f.bool("fine"), mode: f.str("mode"), extra: Vec::new() };
+        f.take("tiny"); // follows from the size
+        let p = PageInfo { side: f.str("side"), w: f.int("w"), h: f.int("h"), finger: f.bool("finger"), covered: f.bool("covered"), blurred: f.bool("blurred"), glare: f.bool("glare"), torn: f.bool("torn"), cut: f.bool("cut"), laser: f.bool("laser"), hidden: f.bool("hidden"), fine: f.bool("fine"), mode: f.str("mode"), extra: Vec::new() };
         f.done().map(|extra| PageInfo { extra, ..p })
     }
     fn write(&self) -> Json {
@@ -225,10 +241,15 @@ impl PageInfo {
             ("covered", self.covered.into()),
             ("blurred", self.blurred.into()),
             ("glare", self.glare.into()),
+            ("torn", self.torn.into()),
+            ("cut", self.cut.into()),
             ("laser", self.laser.into()),
             ("hidden", self.hidden.into()),
             ("fine", self.fine.into()),
         ];
+        if self.tiny() {
+            known.push(("tiny", true.into()));
+        }
         if !self.mode.is_empty() {
             known.push(("mode", self.mode.as_str().into()));
         }
@@ -239,7 +260,7 @@ impl PageInfo {
 impl Shot {
     /// A capture that waits to be processed.
     pub fn new(id: String, added: String, dpi: f64, laser: bool) -> Shot {
-        Shot { id, added, status: Status::Queued, error: String::new(), pages: Vec::new(), over: None, more: Vec::new(), rev: 0, made: -1, way: 0, ms: 0, dpi, laser, engine: 0, mode: String::new(), moves: 0, under: Vec::new(), out: Vec::new(), fine: Vec::new(), extra: Vec::new() }
+        Shot { id, name: String::new(), added, status: Status::Queued, error: String::new(), pages: Vec::new(), over: None, more: Vec::new(), rev: 0, made: -1, way: 0, ms: 0, dpi, laser, engine: 0, mode: String::new(), moves: 0, under: Vec::new(), out: Vec::new(), fine: Vec::new(), extra: Vec::new() }
     }
     fn read(j: Json) -> Option<Shot> {
         let mut f = Fields::new(j);
@@ -253,6 +274,7 @@ impl Shot {
         let rev = f.int("rev");
         let s = Shot {
             id: f.str("id"),
+            name: f.str("name"),
             added: f.str("added"),
             status,
             error: f.str("error"),
@@ -287,8 +309,10 @@ impl Shot {
             Status::Error => "error",
         };
         let mut known = vec![("id", self.id.as_str().into()), ("added", self.added.as_str().into()), ("status", status.into())];
-        if !self.error.is_empty() {
-            known.push(("error", self.error.as_str().into()));
+        for (k, v) in [("name", &self.name), ("error", &self.error)] {
+            if !v.is_empty() {
+                known.push((k, v.as_str().into()));
+            }
         }
         known.push(("pages", Json::Arr(self.pages.iter().map(PageInfo::write).collect())));
         if let Some(o) = &self.over {
@@ -331,7 +355,10 @@ impl Shot {
     pub fn marked(&mut self) {
         for p in &mut self.pages {
             let place = lying(&p.side, self.way);
-            (p.hidden, p.fine) = (holds(&self.out, place), holds(&self.fine, place));
+            p.hidden = holds(&self.out, place);
+            // What nobody has seen yet is not fine, whatever else about the page is.
+            let mut flaws = p.flaws(!self.error.is_empty()).peekable();
+            p.fine = flaws.peek().is_some() && flaws.all(|f| halves(place).iter().all(|h| self.fine.iter().any(|s| s.split_once(' ') == Some((h, f)))));
         }
     }
     /// Asks for the pages to be made again.
@@ -339,11 +366,14 @@ impl Shot {
         self.rev += 1;
         self.status = Status::Queued;
         self.error.clear();
+        self.fine.retain(|f| !f.ends_with(" error")); // the next time, it is another one
+        self.marked();
     }
     /// Notes that this went wrong. Pages made before, if there are any, stay in use.
     pub fn failed(&mut self, why: String, engine: i64) {
         self.status = if self.made >= 0 && !self.pages.is_empty() { Status::Done } else { Status::Error };
         (self.error, self.engine) = (why, engine);
+        self.marked();
     }
 }
 
@@ -372,8 +402,25 @@ pub fn decide(set: &mut Vec<String>, place: &str, on: bool) {
     set.sort();
 }
 
+/// Notes that something is fine although it does not look it: a flaw of the page at one place, as
+/// in "L blurred", or a jump of the printed numbers, as in "13>20". Only what somebody has seen is
+/// fine. Whatever turns up later about the same page has to be told.
+pub fn accept(set: &mut Vec<String>, what: &str) {
+    match what.split_once(' ') {
+        Some((place, flaw)) => set.extend(halves(place).iter().map(|h| format!("{h} {flaw}"))),
+        None => set.push(what.into()),
+    }
+    set.sort();
+    set.dedup();
+}
+/// Whether this is something that can be found fine
+pub fn acceptable(what: &str) -> bool {
+    let number = |s: &str| s.len() < 10 && s.parse::<i64>().is_ok();
+    what.split_once('>').is_some_and(|(a, b)| number(a) && number(b)) || what.split_once(' ').is_some_and(|(p, f)| ["L", "R", "S"].contains(&p) && FLAWS.contains(&f))
+}
+
 /// Which page this was before the photo was turned upside down.
-fn lying(side: &str, rotate: i64) -> &str {
+pub fn lying(side: &str, rotate: i64) -> &str {
     match side {
         "L" if rotate >= 180 => "R",
         "R" if rotate >= 180 => "L",
@@ -492,20 +539,21 @@ pub fn whose(file: &str) -> &str {
 /// Sees that each capture is in one book, after an end at any moment: a move changes two books,
 /// and maybe only one of them was saved. The one that got it last has it. Returns which changed.
 pub fn one_place(books: &mut [&mut Book]) -> Vec<bool> {
-    let mut last: HashMap<String, i64> = HashMap::new();
-    for s in books.iter().flat_map(|b| b.shots.iter().chain(b.removed.iter().map(|r| &r.shot))) {
+    // How often it was moved at most, and whether a book has it like that, or only a note of it
+    let mut last: HashMap<String, (i64, bool)> = HashMap::new();
+    for (s, has) in books.iter().flat_map(|b| b.whole().into_iter().map(|a| (a.1, !b.sent.iter().any(|r| r.shot.id == a.1.id)))) {
         let n = last.entry(s.id.clone()).or_default();
-        *n = s.moves.max(*n);
+        *n = (s.moves, has).max(*n);
     }
     let mut changed = Vec::new();
     for b in books {
         let was = (b.shots.len(), b.removed.len(), b.sent.len());
         b.rearrange(|b, _| {
-            b.shots.retain(|s| s.moves == last[&s.id]);
-            b.removed.retain(|r| r.shot.moves == last[&r.shot.id]);
+            b.shots.retain(|s| s.moves == last[&s.id].0);
+            b.removed.retain(|r| r.shot.moves == last[&r.shot.id].0);
             // The other book was not saved with it, so it stays.
             for r in std::mem::take(&mut b.sent) {
-                if last.insert(r.shot.id.clone(), r.shot.moves).is_none() {
+                if last.get_mut(&r.shot.id).is_some_and(|n| *n == (r.shot.moves, false) && !std::mem::replace(&mut n.1, true)) {
                     b.shots.push(r.shot);
                 }
             }
@@ -568,13 +616,20 @@ impl Book {
             if s.way < 0 {
                 s.way = s.over.as_ref().unwrap_or(&k.options).rotate;
             }
-            for (set, f) in [(&mut s.out, (|p| p.hidden) as fn(&PageInfo) -> bool), (&mut s.fine, |p| p.fine)] {
-                let mut had = std::mem::take(set);
-                if had.is_empty() {
-                    had = s.pages.iter().filter(|p| f(p)).map(|p| lying(&p.side, s.way).to_string()).collect();
+            let of = |f: fn(&PageInfo) -> bool| s.pages.iter().filter(|p| f(p)).map(|p| lying(&p.side, s.way).to_string()).collect::<Vec<_>>();
+            let (out, fine) = (of(|p| p.hidden), of(|p| p.fine));
+            let had = std::mem::take(&mut s.out);
+            (if had.is_empty() { out } else { had }).iter().for_each(|place| decide(&mut s.out, place, true));
+            // They also took all of a page to be fine, which can only mean what they knew to tell.
+            let had = std::mem::take(&mut s.fine);
+            for f in if had.is_empty() { fine } else { had } {
+                if acceptable(&f) {
+                    accept(&mut s.fine, &f);
+                } else {
+                    ["blurred", "covered", "glare", "error"].iter().for_each(|k| accept(&mut s.fine, &format!("{f} {k}")));
                 }
-                had.iter().for_each(|place| decide(set, place, true));
             }
+            s.marked();
         }
         f.done().map(|extra| Book { extra, ..k })
     }
@@ -665,7 +720,8 @@ impl Book {
         match at {
             Some(i) if takes => {
                 let was = &self.shots[i];
-                (s.over, s.more, s.out, s.way) = (was.over.clone(), was.more.clone(), was.out.clone(), was.way); // whether it is fine is not known
+                (s.over, s.more, s.out, s.way) = (was.over.clone(), was.more.clone(), was.out.clone(), was.way);
+                s.fine = was.fine.iter().filter(|f| f.contains('>')).cloned().collect(); // what lies between the pages is the same, but not how they look
                 // The same pages will be on it, and they stay in or out of the export.
                 s.pages = was.pages.iter().map(|p| PageInfo { side: p.side.clone(), w: p.w, h: p.h, hidden: p.hidden, ..Default::default() }).collect();
                 // What a lamp hides in this photo may be seen in those before it.

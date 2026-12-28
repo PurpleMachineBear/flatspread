@@ -131,6 +131,19 @@ impl Lit {
         }
     }
 
+    /// The light of the lamps alone, for a page where shade and print cannot be told apart.
+    pub fn plain(&self) -> Field {
+        let v = std::array::from_fn(|c| {
+            let mut seen: Vec<f64> = self.seen.iter().flatten().map(|s| s[c]).collect();
+            seen.sort_by(f64::total_cmp);
+            let paper = seen.get(seen.len() * 4 / 5).copied().unwrap_or(1.0);
+            let mut o = gauss(&vec![0.0; self.w * self.h], self.w, self.h, 1.0);
+            o.iter_mut().zip(&self.lamp).for_each(|(o, l)| *o = (l[c] * paper).max(24.0));
+            o
+        });
+        Field { w: self.w, h: self.h, v, art: None, tint: vec![0; self.w * self.h], tints: Vec::new(), bare: vec![[1.0; 3]; self.w * self.h] }
+    }
+
     /// Finds white paper on pages in one light: the brightest grey that covers a good part.
     pub fn white(all: &[&Lit]) -> Option<[f64; 3]> {
         const STEP: f64 = 0.02;

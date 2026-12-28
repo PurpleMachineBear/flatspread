@@ -36,14 +36,15 @@ Flatspread 是獨立專案，並非由 CZUR 製作、認可或提供支援。CZU
 - 拍糊的會自己重拍。
 - 印刷頁碼跳號時會提醒，漏翻的頁面在書歸位之前就能發現，並可以直接補拍插入到那個位置。這項功能要靠文字辨識；在 Linux 上，匯出過可搜尋的 PDF 才會知道。
 - 鉛筆字、淺色格線和淡色塊會留下，紙張背面透過來的字會去掉。
-- 可以匯出整本，或只匯出選取的頁面：完整畫質 PDF、小檔案 PDF（約 150 dpi），或每頁一張 JPEG。頁面可以設為不匯出、移除、換位置或移到別本書，按「選取」再點頁面，就能一次處理很多頁。
+- 可以匯出整本，或只匯出選取的頁面：完整畫質 PDF、小檔案 PDF（約 150 dpi），或每頁一張 JPEG。頁面可以設為不匯出、移除、換位置或移到別本書，用滑鼠框選，或按「選取」再點頁面，就能一次處理很多頁。同一張照片的左右兩頁會一起選取；只有一頁不要匯出時，按那一頁上的按鈕。在頁面上按滑鼠右鍵，會列出其他能做的事。
 - 左右兩頁可以各自設定色彩、各自旋轉，也能選取多頁一次改；「保留原色」會留下紙張的顏色。整理頁面可以全程用鍵盤，動作結果也會讓螢幕報讀軟體唸出來。每一步都能還原和重做，移除的頁面會留在清單裡，隨時可以放回去。
-- 頁面可以和原來的照片並排對照。放大後，兩邊顯示同一個位置，並且一起移動。
+- 頁面可以和原來的照片並排對照。放大後，兩邊顯示同一個位置，並且一起移動。滾輪換頁，按住 Ctrl 或 ⌘ 轉滾輪、或兩指開合則是縮放。
+- 即時畫面、上一張和頁面列表之間的分隔線都能拖曳，要多大自己決定。
 - 左右邊界是直的，封面和圖片頁也拉得平；同一本書的每一頁大小一致。
 - 可搜尋的 PDF，尺寸與原書相同。中文、英文、日文都在本機辨識，每秒約三頁。
 - 不占資源：開著 300 頁的書、沒事做的時候，連視窗在內約用 180 MB 記憶體，不占處理器。
 - 原始照片永遠保留。書就是一般資料夾，改了設定可以整本重做，不必重掃。磁碟滿了，照片和變更會先留在記憶體，視窗會一直提醒，有空間就自動存檔。
-- 投影模式可旋轉、放大、凍結與畫線。沒有掃描器時，把照片拖進視窗也能用：JPEG，或系統看得懂的其他格式，例如 PNG，在 Mac 上還有 HEIC。
+- 投影模式可旋轉、放大、凍結與畫線。沒有掃描器時，把照片拖進視窗也能用，拖到兩頁之間就會插在那裡：JPEG，或系統看得懂的其他格式，例如 PNG，在 Mac 上還有 HEIC。
 - 介面有 English、繁體中文、简体中文。
 
 ### 原廠比較強的地方
@@ -131,7 +132,7 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # 不用 root 就能使用掃�
 3. 按空白鍵拍攝，或讓它在翻頁後自動拍攝。聽到「嗒」一聲就可以翻頁，兩聲低音表示這頁要再看一下。
 4. 看過標示建議重拍的頁面，再匯出。
 
-書本存放在 `~/Flatspread`：`raw` 是原始照片，從不修改；`pages` 是成品。PDF 在 `~/Flatspread/exports`。
+書本存放在 `~/Flatspread`：`raw` 是原始照片，從不修改；`pages` 是成品。PDF 在 `~/Flatspread/exports`，匯出時也可以改選別的資料夾；那裡原有的檔案絕不會被蓋掉。
 
 沒有掃描器也想試試：Linux 執行 `build/flatspread -simulate demo`，macOS 執行 `build/Flatspread.app/Contents/MacOS/Flatspread -simulate demo`。
 
@@ -143,6 +144,6 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # 不用 root 就能使用掃�
 
 ## 開發
 
-`cargo test --release` 會執行全部測試，不需要掃描器。`node tests/ui.mjs target/release/flatspread demo` 會在 Chrome 裡把整個介面操作一遍（需要 Node 22 以上，不用裝套件），`node tests/walk.mjs target/release/flatspread demo` 則在介面裡隨機操作。頁面不會遺失或弄混這件事，另外以窮舉方式檢查：在電腦跑得完的範圍內，每一種先後順序都走過一遍，見[哪些有證明、哪些只是抽樣](docs/verification.md)（英文）。凡是更動書本、檔案、執行緒或復原的修改，都要附上這種檢查。另見[運作原理](docs/design.md)與[掃描器通訊方式](docs/device-notes.md)（英文）。
+`cargo test --release` 會執行全部測試，不需要掃描器。`node tests/ui.mjs target/release/flatspread demo` 會在 Chrome 裡把整個介面操作一遍（需要 Node 22 以上，不用裝套件），`node tests/window.mjs target/release/flatspread demo` 在 Mac 版自己的視窗裡試選單、滾輪和觸控板，`node tests/walk.mjs target/release/flatspread demo` 則在介面裡隨機操作。頁面不會遺失或弄混這件事，另外以窮舉方式檢查：在電腦跑得完的範圍內，每一種先後順序都走過一遍，見[哪些有證明、哪些只是抽樣](docs/verification.md)（英文）。凡是更動書本、檔案、執行緒或復原的修改，都要附上這種檢查。另見[運作原理](docs/design.md)與[掃描器通訊方式](docs/device-notes.md)（英文）。
 
 [MIT 授權](LICENSE)，[第三方元件](THIRD-PARTY.md)

@@ -52,15 +52,17 @@
       <span class="grow"></span><button id="unplug">Disconnect</button>
     </div>
   </section>
+  <div id="split" class="edge" role="separator" aria-orientation="vertical" aria-label="Width of the live picture" tabindex="0"></div>
   <section id="pages" aria-label="Pages">
-    <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span id="lastNote" class="flag"></span><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><button id="lastPages" aria-label="Look at the last capture"></button></div>
     <div class="row" id="tools">
       <button id="optsBtn" aria-haspopup="dialog" aria-expanded="false"><span id="optsNow"><span>Book settings</span><span id="optsSum" class="dim"></span></span><svg><use href="#i-down"/></svg></button>
       <span class="grow"></span>
       <button id="pick" aria-pressed="false">Select</button>
       <label id="sizeBox" class="row"><span class="dim">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
     </div>
+    <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><p id="lastNote" class="flag"></p><button id="lastPages" aria-label="Look at the last capture"></button><div id="fold" class="edge" role="separator" aria-orientation="horizontal" aria-label="Height of the last capture" tabindex="0"></div></div>
     <div id="warn" hidden><svg><use href="#i-warn"/></svg><span id="warnMsg"></span><button id="warnGo">Check pages</button></div>
+    <div id="refused" hidden><svg><use href="#i-warn"/></svg><span id="refusedMsg"></span><button id="refusedGo">Show files</button></div>
     <div id="scroll">
       <div id="grid" role="listbox" aria-multiselectable="true" aria-label="Pages"></div>
       <div id="empty" hidden></div>
@@ -69,7 +71,7 @@
     <button id="pill" hidden></button>
     <div id="picked" role="toolbar" aria-label="Selected pages" hidden>
       <strong id="pickedN"></strong><button id="pAll">Select all</button>
-      <button id="pExport" class="primary">Export</button><button id="pHide">Leave out</button><button id="pLook" aria-haspopup="dialog" aria-expanded="false">Colors, turn<svg><use href="#i-down"/></svg></button><button id="pMove">Move…</button><button id="pDel">Remove</button>
+      <button id="pExport" class="primary">Export</button><button id="pLook" aria-haspopup="dialog" aria-expanded="false">Colors, rotation<svg><use href="#i-down"/></svg></button><button id="pHide">Leave out</button><button id="pShow" hidden>Include</button><button id="pFine" hidden>Pages are fine</button><button id="pMove">Move…</button><button id="pDel">Remove</button>
       <button id="pNone" class="icon" aria-label="Clear selection"><svg><use href="#i-close"/></svg></button>
       <span id="pNote" class="small dim"></span>
     </div>
@@ -79,7 +81,8 @@
 <div id="opts" class="pop" role="dialog" aria-label="Book settings" hidden>
   <h2>Book settings</h2>
   <h3>Colors</h3>
-  <div class="seg" data-key="color" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original</button></div>
+  <div class="seg" data-key="color" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original colors</button></div>
+  <p class="small dim">Original colors keeps the tone of the paper. The others make it white.</p>
   <h3>Pages per photo</h3>
   <div class="seg" data-key="pages" role="group" aria-label="Pages per photo"><button data-v="auto">Auto</button><button data-v="double">Two pages</button><button data-v="single">One page</button></div>
   <h3>Corrections</h3>
@@ -89,17 +92,18 @@
   <label class="check"><input type="checkbox" data-opt="specks"><span>Remove specks of dust</span></label>
   <h3>Book</h3>
   <label class="check"><input type="checkbox" data-opt="swapLR"><span>Read right to left (right page first)</span></label>
-  <div class="row"><span class="grow">Camera direction</span><button id="rot">Turn 90°</button></div>
+  <div class="row"><span class="grow">Camera direction</span><span id="rotNow" class="dim"></span><button id="rot">Rotate 90°</button></div>
 </div>
-<div id="looks" class="pop" role="dialog" aria-label="Colors, turn" hidden>
+<div id="looks" class="pop" role="dialog" aria-label="Colors, rotation" hidden>
   <h3>Colors</h3>
-  <div class="seg" id="lColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original</button></div>
-  <div class="row"><button id="lRot">Turn 90°</button><button id="lOwn">Use book settings</button></div>
+  <div class="seg" id="lColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original colors</button></div>
+  <div class="row"><button id="lRot">Rotate 90°</button><button id="lOwn">Use book settings</button></div>
 </div>
+<div id="menu" class="pop" role="menu" hidden></div>
 <div id="prefs" class="pop" role="dialog" aria-label="Settings" hidden>
   <label class="row"><span class="grow">Language</span><select id="lang"></select></label>
   <label class="switch"><input type="checkbox" role="switch" id="sound"><i></i><span>Sounds while scanning</span></label>
-  <details><summary>Keyboard</summary><div id="keyList"></div></details>
+  <details><summary>Keyboard shortcuts</summary><div id="keyList"></div></details>
 </div>
 
 <dialog id="books" aria-labelledby="booksName">
@@ -108,8 +112,13 @@
   <ul id="bookList"></ul>
 </dialog>
 <dialog id="gone" aria-labelledby="goneName">
-  <div class="row"><h2 id="goneName" class="grow">Removed pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <div class="row"><h2 id="goneName" class="grow">Removed pages</h2><button id="goneAll">Put all back</button><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
   <div id="goneList"></div>
+</dialog>
+<dialog id="files" aria-labelledby="filesName">
+  <div class="row"><h2 id="filesName" class="grow">Files that were not imported</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+  <ul id="fileList"></ul>
+  <div class="row end"><button id="filesDone" class="primary">Clear this list</button></div>
 </dialog>
 <dialog id="mover" aria-labelledby="moverName">
   <div class="row"><h2 id="moverName" class="grow">Move pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
@@ -129,15 +138,16 @@
     </fieldset>
     <fieldset><legend>File</legend>
       <label class="check"><input type="radio" name="file" value="full" checked><span>PDF, full quality</span></label>
-      <label class="check"><input type="radio" name="file" value="small"><span>PDF, small, for sending</span></label>
-      <label class="check"><input type="radio" name="file" value="pictures"><span>JPEG pictures, one for each page</span></label>
+      <label class="check"><input type="radio" name="file" value="small"><span>PDF, smaller file for sharing</span></label>
+      <label class="check"><input type="radio" name="file" value="pictures"><span>JPEG images, one per page</span></label>
       <label class="row"><span>Name</span><input id="exName" name="name" class="grow" autocomplete="off" spellcheck="false"></label>
+      <div class="row" id="exTo"><span>Folder</span><span id="exDir" class="grow dim"></span><button type="button" id="exChoose">Change…</button></div>
     </fieldset>
     <div id="exNote" class="note row" hidden><span id="exWarn" class="grow"></span><button type="button" id="exCheck">Check pages</button></div>
     <p id="exWrong" class="note" hidden></p>
     <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo" aria-describedby="exWarn">Export</button></div>
   </form>
-  <div id="exBusy" hidden><p id="exWhat" tabindex="-1"></p><progress id="exBar" aria-labelledby="exWhat"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
+  <div id="exBusy" hidden><p id="exWhat" tabindex="-1"></p><progress id="exBar" aria-labelledby="exWhat"></progress><p class="small dim">You can close this window. The export goes on.</p><div class="row end"><button id="exStop">Cancel</button></div></div>
   <div id="exDone" hidden>
     <p id="exFile"></p><p id="exFacts" class="dim"></p><p id="exPlace" class="dim small"></p><p id="exBad" class="note" hidden></p>
     <div class="row end"><button id="exShow"></button><button id="exOpen" class="primary">Open</button></div>
@@ -146,20 +156,20 @@
 
 <dialog id="viewer" aria-labelledby="vPos">
   <div class="bar">
-    <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><strong id="vPos"></strong><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
-    <span id="vState" class="flag"></span><button id="vOwn">Use book settings</button>
+    <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><button id="vPos" title="Go to a page…"></button><input id="vTo" inputmode="numeric" aria-label="Go to a page…" autocomplete="off" hidden><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
+    <span id="vState" class="flag"></span>
     <span id="vHold" class="grow dim small"></span>
-    <button id="vFlag" hidden>Next page to check<kbd>N</kbd></button>
+    <button id="vFlag" hidden><span>Next page to check</span><span id="vFlagN"></span><kbd>N</kbd></button>
     <button id="vCompare" aria-pressed="false">Compare with photo<kbd>C</kbd></button>
-    <button id="vOut" class="icon" aria-label="Smaller">−</button><button id="vFit" aria-label="Fit to window">Fit</button><button id="vIn" class="icon" aria-label="Larger">+</button>
+    <span id="vZoom" class="row"><button id="vOut" class="icon" aria-label="Smaller">−</button><button id="vFit" aria-label="Fit to window">Fit</button><button id="vIn" class="icon" aria-label="Larger">+</button></span>
     <button id="vClose">Close<kbd>Esc</kbd></button>
   </div>
   <div id="vWrap" tabindex="0" role="group" aria-label="Pages"><div id="vMove"></div></div>
   <div id="vCaps"></div>
   <div class="bar" id="vBoth">
-    <div class="seg" id="vScope" role="group" aria-label="Change the look of"><button data-v="">Both pages</button><button></button><button></button></div>
-    <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original</button></div>
-    <button id="vRot">Turn 90°</button>
+    <span id="vFor" class="row"><span id="vForName" class="dim">Apply to:</span><span class="seg" id="vScope" role="group" aria-labelledby="vForName"><button data-v="">Both pages</button><button></button><button></button></span></span>
+    <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original colors</button></div>
+    <button id="vRot">Rotate 90°</button><button id="vOwn">Use book settings</button>
     <div class="end"><button id="vUp">Move earlier</button><button id="vDown">Move later</button><button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button></div>
   </div>
 </dialog>
@@ -168,13 +178,12 @@
   <div id="sMove"><img id="sImg" alt="Projected picture" draggable="false"><svg id="sInk" preserveAspectRatio="none"></svg></div>
   <div id="sHold" hidden>Frozen</div>
   <div id="sBar" class="bar" role="toolbar" aria-label="Projector">
-    <button id="sRot">Turn<kbd>R</kbd></button>
+    <button id="sRot">Rotate<kbd>R</kbd></button>
     <button id="sOut" class="icon" aria-label="Smaller">−</button><button id="sZoom" aria-label="Fit to window">100%</button><button id="sIn" class="icon" aria-label="Larger">+</button>
     <button id="sFreeze" aria-pressed="false">Freeze<kbd>Space</kbd></button>
     <button id="sPen" aria-pressed="false">Pen<kbd>P</kbd></button>
-    <span id="sInks" class="row" hidden><button data-ink="#e5281f" aria-label="Red"></button><button data-ink="#1667e0" aria-label="Blue"></button><button data-ink="#ffd400" aria-label="Yellow"></button><button id="sUndo">Undo</button><button id="sClear">Clear all</button></span>
-    <span class="grow"></span>
-    <button id="sShoot">Capture into book</button><button id="sFull">Full screen<kbd>F</kbd></button><button id="sClose">End projection</button>
+    <span id="sInks" class="row" hidden><button data-ink="#e5281f" aria-label="Red"></button><button data-ink="#1667e0" aria-label="Blue"></button><button data-ink="#ffd400" aria-label="Yellow"></button></span><button id="sUndo" hidden>Undo</button><button id="sClear" hidden>Clear all</button>
+    <span class="row last"><button id="sShoot">Capture into book</button><button id="sFull">Full screen<kbd>F</kbd></button><button id="sClose">End projection<kbd>Esc</kbd></button></span>
   </div>
 </div>
 <div id="say" role="status"></div>

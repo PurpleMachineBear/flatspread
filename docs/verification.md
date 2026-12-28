@@ -21,12 +21,17 @@ in the table.
 | Undo and redo give back the very order there was, in both books and also for the places of removed pages; a book made for something goes with it when that is undone, but never with a page that somebody removed | 3 photos in two books, 4 steps that are remembered; beyond that a sample, which proves nothing: 20,000 ways of 60 steps, with 6 photos and 12 steps remembered | the code for the book; the list of steps is rewritten, as it is JavaScript in the app |
 | Undo and redo give back all settings and looks, also of pages taken out or taken again meanwhile | 2 photos, 2 retakes, 3 steps | the same |
 | Pages that move to another book while they are marked or made again are neither lost, doubled nor outdated, and somebody makes those that are still to be made | 3 photos, 2 marks, 2 changes of their looks or retakes, 2 moves | the code of the app; the work itself is a model |
+| Photos that are meant for no book all go to one, however many come at the same time | 8 at once, 20 times over; a sample | the code of the app |
 | The files of a page are there as long as somebody needs them, and gone afterwards | one photo; worker, text recognition, export and user, in every order of their steps | the threads are a model, written by hand; what they do to the book is the code of the app |
+| Only what somebody has seen is fine: whatever else turns out to be wrong with that page is told, and a jump of the numbers that was accepted is not told again, whichever pages beside it are left out | every set of seven flaws seen first and found later, on either page or one over both, turned or not, after a restart as well; two gaps in a book of 9 pages, each page left out or not both times | the code of the app |
+| An export harms nothing in the folder it goes to, neither what was there nor what somebody else puts there at any moment; and if it fails, nothing of it stays behind | a file or a folder of pictures; under each of four names a file, a folder, a broken link or nothing; at each step something new, a failure, the end of the app, or both | the code of the app; that others do not write over what is there is taken for granted |
+| Pages missing from a book are told by the numbers printed on the others, whichever of these are left out of the export; and nothing is told where none is missing, or before enough was read | books of 14 and 16 pages, every choice of pages left out or not yet read; any block of pages missing from books of up to 200 | the code of the app |
 
-The number of steps is the one real limit: a mistake that needs a longer way than that is not
-found. `PROOF_DEPTH=5` goes one further for the order of the pages and for moves, through twenty million
-states. It takes some minutes and 1 GB, and is done with every upload. Of each state only two sums
-of 64 bits are kept; that two states share both and one is therefore skipped is possible in theory.
+The number of steps is the one real limit: a mistake that needs a longer way than that is not found.
+`PROOF_DEPTH=5` goes one further for the order of the pages and for moves, through 4 and 10 million
+states. It takes some ten minutes and up to 1.4 GB, and is done with every upload. Of each state
+only two sums of 64 bits are kept; that two states share both and one is therefore skipped is
+possible in theory.
 
 **A check that cannot fail proves nothing.** So `every_precaution_is_needed` takes the precautions
 away one by one, and a mistake has to be found each time.
@@ -45,9 +50,10 @@ nothing rewritten, through every one or two of 14 actions after each other (thre
   fails. What reports a failure has changed nothing; what was done holds, and is saved as soon as
   that is possible; and if the app ends before, no photo is lost or doubled.
 
-Here, too, precautions were taken away to see whether that is noticed, once and by hand: 8 of 11
-were. All rules hold without the other three as well, which only tidy up at once what the next start
-would tidy up anyway.
+Here, too, precautions were taken away to see whether that is noticed, once and by hand: 15 of 16
+were. All rules hold without the last one as well, which only tidies up at once what the next start
+would tidy up anyway. Three of the 16 are noticed only after three actions in a row, of which one
+step failed: that is how the mistakes that they mend were found.
 
 What they leave out: they take it that the disk writes things in the order in which it is asked to.
 After a power cut that need not be so. The app has the system write each file and folder out before
@@ -66,7 +72,10 @@ the server, the disk and the clock. A walk that fails prints its number, which r
 ## What neither tells
 
 Whether something looks right, reads well or is easy to find, and how a real scanner behaves.
-Nor whether the pictures are good: that is what the tests in `src/core` measure.
+Nor whether the pictures are good: that is what the tests in `src/core` measure. Two rules there are
+about books as well: what a page lends to those after it does not depend on what was lent to it, so
+that errors cannot add up; and a retake is only filled in from the same page. Both are tried on a few
+photos.
 
 ## The rule
 

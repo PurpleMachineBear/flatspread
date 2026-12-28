@@ -31,6 +31,7 @@ pub mod msg {
     pub const IN_USE: &str = "another Flatspread is using this library";
     pub const CRASHED: &str = "processing stopped the program twice";
     pub const EXPORTING: &str = "another export is still running";
+    pub const NO_FOLDER: &str = "the folder for exports is not there";
     pub const STOPPED: &str = "the export was stopped";
     pub const UNSAVED: &str = "photos could not be saved yet";
     pub const NO_ROOM: &str = "no room for more photos";

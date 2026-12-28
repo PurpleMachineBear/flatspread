@@ -120,6 +120,18 @@ pub fn decode(b: &[u8], denom: usize) -> Result<(Buf<u8>, usize, usize), String>
     decode_to(b, (w.div_ceil(denom), h.div_ceil(denom)))
 }
 
+/// A whole photo, and whether all of it was there: what is missing or damaged is gray or black.
+pub fn decode_photo(b: &[u8]) -> Result<(Buf<u8>, usize, usize, bool), String> {
+    let (w, h) = size(b)?;
+    if w * h > 4_000_000 {
+        // Whoever has found the way through all of its codes knows that they are there.
+        if let Some(p) = decode_parts(b, w, h) {
+            return Ok((p, w, h, true));
+        }
+    }
+    decode(b, 1).map(|(p, w, h)| (p, w, h, !cut(b)))
+}
+
 /// The same at so many eighths of its size.
 pub fn decode_eighths(b: &[u8], n: usize) -> Result<(Buf<u8>, usize, usize), String> {
     let (w, h) = size(b)?;
@@ -322,6 +334,29 @@ mod tests {
                 (128.0 + 90.0 * ((x * (c + 1)) as f64 / 37.0).sin() * (y as f64 / 23.0).cos() + (x * y % 17) as f64) as u8
             })
             .collect()
+    }
+
+    /// A photo that ends too early, or from whose middle something was lost, is never taken for a
+    /// whole one, wherever that was. What counts as whole shows every pixel.
+    #[test]
+    fn a_damaged_photo_is_noticed() {
+        for (w, h) in [(2592, 1944), (640, 480)] {
+            let jpg = one(&picture(w, h, 3), w, h, 3, 86).unwrap();
+            let all = decode_photo(&jpg).unwrap();
+            assert!(all.3);
+            let mut noticed = 0;
+            for k in 1..60 {
+                let (at, gone) = (jpg.len() * k / 60, 512 * (1 + k % 5));
+                let hole = [&jpg[..at], &jpg[(at + gone).min(jpg.len() - 2)..]].concat();
+                for b in [&jpg[..at], &hole] {
+                    if let Ok(p) = decode_photo(b) {
+                        assert!(!p.3 || p.0[..] == all.0[..], "{w}x{h}: cut at {at} of {}, and nobody noticed", jpg.len());
+                        noticed += !p.3 as usize;
+                    }
+                }
+            }
+            assert!(noticed > 80, "{noticed}");
+        }
     }
 
     /// Work shared between cores must not change a single pixel.

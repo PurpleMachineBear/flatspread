@@ -3,6 +3,9 @@
 //! The lasers see three lines only. What lies between them, how the hand presses the book, how
 //! the paper is held, changes little from one page to the next. A page with text shows what the
 //! lasers missed; a page of pictures cannot, and starts from what the pages near it have shown.
+//!
+//! A page lends only what it has shown by itself. If it passed on what was lent to it, small errors
+//! would add up from page to page, and after a hundred pages lines would be bent that were straight.
 
 use super::layout::{Grid, Sheet, Side};
 use super::render::{GX, GY};
@@ -28,13 +31,14 @@ impl Shape {
     }
 
     /// Gives a page the shape that the nearest ones like it have in common; `near` begins with
-    /// the nearest. A single one is not enough: it may have been held in its own way.
-    pub fn lend(near: &[Shape], s: &mut Sheet) {
-        let Some(k) = s.scale else { return };
+    /// the nearest. A single one is not enough: it may have been held in its own way. Returns
+    /// whether there was something to give.
+    pub fn lend(near: &[Shape], s: &mut Sheet) -> bool {
+        let Some(k) = s.scale else { return false };
         let (w, h) = ((s.w / k) as f32, (s.h / k) as f32);
         let like: Vec<&Shape> = near.iter().filter(|n| n.side == s.side && (n.h / h - 1.0).abs() < 0.03 && (n.w / w - 1.0).abs() < 0.08).take(NEAR).collect();
         if like.len() < 2 || s.shift.is_some() {
-            return;
+            return false;
         }
         let mid = |i: usize| {
             let mut v: Vec<f32> = like.iter().map(|n| n.up[i]).collect();
@@ -42,6 +46,7 @@ impl Shape {
             ((v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0 / h) as f64
         };
         s.shift = Some((0..GY).map(|j| (0..GX).map(|i| mid(j * GX + i)).collect()).collect::<Grid>());
+        true
     }
 
     pub fn save(&self, version: u32) -> Vec<u8> {

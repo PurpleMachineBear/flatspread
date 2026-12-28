@@ -366,7 +366,9 @@ fn settle(f: &File) -> io::Result<()> {
 /// made of. Tests can have the disk be full or the app end at any of them, see `fault`.
 pub fn rename(a: &Path, b: &Path) -> io::Result<()> {
     fault::step(false)?;
-    fs::rename(a, b)
+    fs::rename(a, b)?;
+    // If both are the same file already, the system does nothing and says that it has.
+    if a != b && fs::symlink_metadata(a).is_ok() { fs::remove_file(a) } else { Ok(()) }
 }
 pub fn delete(p: &Path) -> io::Result<()> {
     fault::step(false)?;
@@ -391,7 +393,7 @@ mod fault {
 /// What can go wrong with the disk, on purpose, for what this thread does.
 #[cfg(test)]
 pub mod fault {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::io;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -405,6 +407,11 @@ pub mod fault {
         static AT: Cell<Option<(usize, Kind)>> = const { Cell::new(None) };
         static STEPS: Cell<Option<usize>> = const { Cell::new(None) };
         static DRY: Cell<bool> = const { Cell::new(false) };
+        static OTHERS: RefCell<Option<Box<dyn FnMut(usize)>>> = const { RefCell::new(None) };
+    }
+    /// What somebody else does meanwhile, right before each step.
+    pub fn meanwhile(f: Option<Box<dyn FnMut(usize)>>) {
+        OTHERS.set(f);
     }
     /// Counts from here, and has it happen at the step with number `at`.
     pub fn plan(at: Option<(usize, Kind)>) {
@@ -424,6 +431,11 @@ pub mod fault {
     pub fn step(takes_room: bool) -> io::Result<()> {
         let Some(n) = STEPS.get() else { return Ok(()) };
         STEPS.set(Some(n + 1));
+        OTHERS.with_borrow_mut(|f| {
+            if let Some(f) = f {
+                f(n);
+            }
+        });
         match AT.get() {
             Some((at, Kind::Ends)) if n == at => std::panic::resume_unwind(Box::new("the app ends")),
             Some((at, Kind::Full)) if n >= at && takes_room => Err(io::Error::from_raw_os_error(28)),

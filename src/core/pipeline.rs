@@ -1,9 +1,9 @@
-use super::blur::Motion;
+use super::blur::{soft, Motion};
 use super::clean::*;
 use super::glare;
 use super::img::*;
 use super::laser::{self, Relief, Rig};
-use super::layout::{detect, Found, PageMode, Pt, Sheet, Side, VIEW};
+use super::layout::{detect, Found, PageMode, Pt, Sheet, Side, SHEET_COLS, VIEW};
 use super::light::{self, Lit};
 use super::mend::{self, Sight};
 use super::shape::Shape;
@@ -86,8 +86,10 @@ pub struct Page {
     pub finger: bool,
     pub laser: bool,   // the surface was measured, not inferred
     pub covered: bool, // a finger probably hides text
-    pub blurred: bool, // the page was still moving
-    pub glare: bool, // a lamp is mirrored in glossy paper
+    pub blurred: bool, // the page was still moving, or out of focus
+    pub glare: bool,   // a lamp is mirrored in glossy paper
+    pub torn: bool,    // the file of the photo is damaged or ends too early
+    pub cut: bool,     // print goes on where the photo ends
     pub dpi: Option<f64>, // where the size of the paper was measured
     pub shape: Option<Shape>, // from the text of this page, for others
     pub map: Vec<Pt>, // where a grid of MAP by MAP places on it is in the photo, as shares of its sides
@@ -126,7 +128,7 @@ pub fn process(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[S
         let Some((jpg, laser)) = older(k) else { break };
         let Ok(old) = open(&jpg, laser.as_deref(), calib, near, &o, &mut Timing::default()) else { continue };
         if old.len() == made.len() {
-            for (new, old) in made.iter_mut().zip(&old).filter(|(n, o)| n.hidden() && n.page.side == o.page.side && !o.page.blurred) {
+            for (new, old) in made.iter_mut().zip(&old).filter(|(n, o)| n.hidden() && n.page.side == o.page.side && !o.page.blurred && !o.page.torn) {
                 mend::mend(&mut new.sight, &old.sight);
                 new.look();
             }
@@ -151,10 +153,10 @@ fn open(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[Shape], 
     let t0 = Instant::now();
     let (photo, lit) = std::thread::scope(|s| {
         let lit = laser.filter(|_| o.rotate == 0).map(|l| s.spawn(|| laser::decode(l)));
-        let photo = jpeg::decode(jpg, 1);
+        let photo = jpeg::decode_photo(jpg);
         (photo, lit.and_then(|t| t.join().unwrap_or(None)))
     });
-    let (pix, w, h) = photo?;
+    let (pix, w, h, whole) = photo?;
     let mut src = Img { w, h, pix };
     let (rel, blur) = lit.as_ref().map_or((None, None), |l| laser::read(l, &src, &calib.map(Rig::new).unwrap_or_default()));
     let glare = glare::clear(&mut src, lit.as_ref(), o.color != ColorMode::Photo);
@@ -167,7 +169,9 @@ fn open(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[Shape], 
     }).collect();
     let src = rotate(src, o.rotate);
     tm.decode = t0.elapsed();
-    make(&src, rel.filter(|_| o.flatten).as_ref(), blur.as_ref(), &glare, near, o, tm)
+    let mut made = make(&src, rel.filter(|_| o.flatten).as_ref(), blur.as_ref(), &glare, near, o, tm)?;
+    made.iter_mut().for_each(|m| m.page.torn = !whole);
+    Ok(made)
 }
 
 /// The pages of a picture in memory.
@@ -188,9 +192,15 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
         let mid = mid.as_ref().unwrap_or(src);
         par::rows_mut(&mut sheets, 1, |_, s| {
             for (s, shape) in s {
-                Shape::lend(near, s);
-                if s.align(mid) {
-                    *shape = Shape::of(s);
+                // What it lends is what it shows by itself.
+                let mut own = s.clone();
+                if own.align(mid) {
+                    *shape = Shape::of(&own);
+                }
+                if Shape::lend(near, s) {
+                    s.align(mid);
+                } else {
+                    *s = own;
                 }
                 // The sides of a page that fills the picture are upright as they are.
                 let [l, t, r, b] = s.within(mid);
@@ -221,8 +231,10 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
         let (sheet, shape) = &sheets[i];
         let smeared = blur.map_or(0, |b| b.on(sheet));
         let l = laid[i].lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
-        let mut m = finish(l, (src.w, src.h), white, smeared >= 6, glare, (&hands, wide), &o.of(sheet.side));
+        let lost = soft(src, sheet, &l.low);
+        let mut m = finish(l, (src.w, src.h), white, (smeared >= 6 || lost, lost), glare, (&hands, wide), &o.of(sheet.side));
         m.page.shape = shape.clone();
+        m.page.cut = cut(src, sheet);
         m.look();
         m
     });
@@ -317,9 +329,9 @@ fn lay(mut s: Sheet, src: &Img, o: &Options) -> Result<Laid, String> {
 
 /// `white` is the tone of the paper, `glare` lists where lamps are mirrored in the photo and
 /// `hands` marks what covers it, with the width of that mask. `wide` is that of the photo.
-fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], blurred: bool, glare: &[Pt], hands: (&[bool], usize), o: &Options) -> Made {
+fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], (blurred, lost): (bool, bool), glare: &[Pt], hands: (&[bool], usize), o: &Options) -> Made {
     let Laid { s, desk, mut m, low, mut lit } = l;
-    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred, glare: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None, map: Vec::new() };
+    let mut p = Page { side: s.side, w: m.w, h: m.h, jpeg: Vec::new(), bits: None, finger: false, laser: s.laser, covered: false, blurred, glare: false, torn: false, cut: false, dpi: s.scale.map(|k| k * photo.0 as f64 * 25.4 / VIEW), shape: None, map: Vec::new() };
     p.map = (0..MAP * MAP).map(|k| s.at((k % MAP) as f64 / (MAP - 1) as f64, (k / MAP) as f64 / (MAP - 1) as f64)).map(|Pt { x, y }| (x, y * photo.0 as f64 / photo.1 as f64)).map(|(x, y)| match o.rotate {
         90 => Pt { x: y, y: 1.0 - x },
         270 => Pt { x: 1.0 - y, y: x },
@@ -350,7 +362,9 @@ fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], blurred: bool, glare:
         (p.finger, p.covered) = (true, true);
         below = dilate(&over(&s, hands, low.w, low.h), low.w, low.h, low.w / 60, true);
     }
-    // Smeared print is pale, and would be taken for paper. It has to be seen what went wrong.
+    // Smeared print is pale, and would be taken for paper, or even for shade. It has to be seen
+    // what went wrong.
+    let paper = if lost { lit.plain() } else { paper };
     let color = if blurred { ColorMode::Photo } else { o.color };
     clean(&mut m, &paper, mask.as_deref(), low.w, low.h, color, desk.map(|d| d && o.edges));
     // Desk can only show by as much as the outline may be off.
@@ -369,6 +383,35 @@ fn finish(l: Laid, photo: (usize, usize), white: [f64; 3], blurred: bool, glare:
     below.iter().enumerate().filter(|b| *b.1).for_each(|(k, _)| hand[(k / low.w * h / low.h) * w + k % low.w * w / low.w] = true);
     gaps.iter_mut().zip(&hand).for_each(|(g, h)| *g |= h);
     Made { sight: Sight { m, gaps, hand, dpi: p.dpi }, page: p }
+}
+
+/// Whether print goes on where the photo ends: right at its border there are strokes, with as much
+/// paper between them as there is between those of letters.
+fn cut(src: &Img, s: &Sheet) -> bool {
+    let end = SHEET_COLS - 1;
+    let inner: Vec<f64> = (0..400).map(|k| s.at((k % 20) as f64 / 19.0, (k / 20) as f64 / 19.0)).map(|p| luma(src.at(((p.x * src.w as f64) as usize).min(src.w - 1), ((p.y * src.w as f64) as usize).min(src.h - 1)))).collect();
+    let paper = percentile(&inner, 0.8);
+    let rim = src.w / 600 + 1;
+    let sides = [(s.top[0].y, s.bot[0].y), (s.top[0].x, s.top[end].x), (s.top[end].y, s.bot[end].y), (s.bot[0].x, s.bot[end].x)];
+    sides.into_iter().zip(s.within(src)).enumerate().filter(|(_, (_, desk))| !desk).any(|(k, ((a, b), _))| {
+        let long = if k % 2 == 0 { src.h } else { src.w };
+        let [a, b] = [a, b].map(|v| (v.max(0.0) * src.w as f64) as usize);
+        let line: Vec<f64> = (a..b.min(long)).map(|i| luma(match k {
+            0 => src.at(rim, i),
+            1 => src.at(i, rim),
+            2 => src.at(src.w - 1 - rim, i),
+            _ => src.at(i, src.h - 1 - rim),
+        })).collect();
+        let part = line.len() / 40;
+        if part < 8 {
+            return false;
+        }
+        let near: Vec<f64> = line.chunks(part).map(|c| percentile(c, 0.9)).collect();
+        let lit = |i: usize| near[(i / part).saturating_sub(1)..near.len().min(i / part + 2)].iter().fold(0.0, |m: f64, &v| m.max(v));
+        let tone: Vec<f64> = line.iter().enumerate().map(|(i, v)| if lit(i) < 0.6 * paper { 0.0 } else { v / lit(i) }).collect();
+        let strokes = tone.chunk_by(|a, b| (*a < 0.7) == (*b < 0.7)).filter(|c| c[0] < 0.7 && c[0] > 0.0 && c.len() * 25 < line.len()).count();
+        strokes >= 6 && tone.iter().filter(|&&t| t > 0.85).count() * 2 > tone.len()
+    })
 }
 
 /// What lies beyond the sides of the page, where straightened lines of print can draw it in, or

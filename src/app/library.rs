@@ -7,7 +7,7 @@ use crate::core::{self, layout::{Side, NO_PAGE}, pipeline::ColorMode, Options, P
 use crate::lang::say;
 use crate::sys::{self, delete, lock, rename, write_atomic, write_durable};
 use crate::{buf, jpeg, par, pdf, text};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,7 +22,7 @@ const NATIVE_DPI: f64 = NATIVE_W as f64 * 25.4 / core::layout::VIEW;
 const NATIVE_W: usize = 7424;
 
 /// Rises when processing improves; older pages are rebuilt from their originals.
-pub const ENGINE: i64 = 9;
+pub const ENGINE: i64 = 11;
 
 const CALIBRATION: &str = "laser-calibration.bin";
 
@@ -51,6 +51,7 @@ pub struct Library {
     exporting: Mutex<Option<Progress>>,
     mapping: Mutex<()>, // held while the map of an older page is made
     printed: Mutex<HashMap<Leaf, Vec<i64>>>, // numbers seen on pages
+    paper: Mutex<HashMap<(String, String), Vec<i64>>>, // the same by the photo and the half of it, whatever is made of that
     jobs: Mutex<Jobs>,
     wake: Condvar,
     changes: Arc<Changes>,
@@ -77,6 +78,7 @@ pub struct Wanted {
     pub small: bool,                         // less resolution, for a file to send around
     pub pictures: bool,                      // a folder of JPEG files instead of a PDF
     pub name: String,                        // of the file; empty: that of the book
+    pub dir: Option<PathBuf>,                // where to; None: into the library
 }
 
 /// A photo that is on disk by now.
@@ -292,6 +294,13 @@ struct Sheet {
     words: Option<Vec<text::Line>>,
 }
 
+/// What is known from the numbers printed on the pages
+pub struct Numbers {
+    pub printed: Vec<(String, i64)>,        // the number of each page where it was found
+    pub gaps: Vec<(String, numbers::Gap)>,  // the pages where they do not go on
+    pub reading: usize,                     // so many pages are still to be read
+}
+
 pub struct Export {
     pub path: PathBuf,
     pub bytes: u64,
@@ -322,7 +331,7 @@ impl Library {
         let fail = |e: io::Error| format!("{}: {e}", root.display());
         fs::create_dir_all(root).map_err(fail)?;
         let guard = hold(root)?;
-        let l = Library { root: root.into(), books: Mutex::default(), saving: Mutex::default(), moving: Mutex::default(), broken: Mutex::default(), bin: Mutex::default(), exporting: Mutex::default(), mapping: Mutex::default(), printed: Mutex::default(), jobs: Mutex::default(), wake: Condvar::new(), changes, done: Mutex::default(), workers: Mutex::default(), reader: Reader::new(reading), _guard: guard };
+        let l = Library { root: root.into(), books: Mutex::default(), saving: Mutex::default(), moving: Mutex::default(), broken: Mutex::default(), bin: Mutex::default(), exporting: Mutex::default(), mapping: Mutex::default(), printed: Mutex::default(), paper: Mutex::default(), jobs: Mutex::default(), wake: Condvar::new(), changes, done: Mutex::default(), workers: Mutex::default(), reader: Reader::new(reading), _guard: guard };
         let mut ids: Vec<String> = fs::read_dir(root).map_err(fail)?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|id| is_id(id)).collect();
         ids.sort();
         let mut all: Vec<Open> = ids.into_iter().filter_map(|id| l.take_in(id)).collect();
@@ -779,9 +788,15 @@ impl Library {
 
     /// Stores an original and queues it, allowing `wait` for its laser image to follow.
     pub fn add(&self, book: &str, jpg: &[u8], place: Place, scanned: bool, wait: Duration) -> Res<Added> {
+        self.add_named("", book, jpg, place, scanned, wait)
+    }
+
+    /// The same with the name of the file it comes from
+    pub fn add_named(&self, name: &str, book: &str, jpg: &[u8], place: Place, scanned: bool, wait: Duration) -> Res<Added> {
         let (w, h) = jpeg::size(jpg).map_err(Fail::bad)?;
         self.snapshot(book)?;
-        let s = Shot::new(new_id(), sys::now().rfc3339(), dpi_of(jpg, w.max(h), scanned), false);
+        let mut s = Shot::new(new_id(), sys::now().rfc3339(), dpi_of(jpg, w.max(h), scanned), false);
+        s.name = name.chars().take(255).collect();
         let id = s.id.clone();
         let raw = self.raw_path(book, &id);
         let note = raw.with_extension(PLACE);
@@ -929,8 +944,13 @@ impl Library {
                 };
                 let taken = o.book.removed.iter().position(|r| r.shot.id == *shot);
                 let known = taken.is_some() || o.gone.contains_key(shot);
-                if let Err(e) = if known { back(format!("{shot}.jpg")).map_err(Fail::from) } else { Err(Fail::not_found()) } {
-                    if d.join("removed").join(format!("{shot}.jpg")).exists() {
+                let laser = format!("{shot}.laser.jpg"); // not all have one
+                let all = || back(format!("{shot}.jpg")).and_then(|_| if d.join("removed").join(&laser).exists() { back(laser.clone()) } else { Ok(()) });
+                if let Err(e) = if known { all().map_err(Fail::from) } else { Err(Fail::not_found()) } {
+                    if known {
+                        let _ = self.put_away(book, shot); // both of them or none
+                    }
+                    if ["raw", "removed"].iter().any(|f| d.join(f).join(format!("{shot}.jpg")).exists()) {
                         failed = Some(e);
                     } else {
                         // Somebody emptied the folder, so it is gone for good.
@@ -939,7 +959,6 @@ impl Library {
                     }
                     continue;
                 }
-                let _ = back(format!("{shot}.laser.jpg"));
                 let mut again = |s: &mut Shot| {
                     if !self.complete(book, s) {
                         s.made = -1; // its pages were deleted when it went
@@ -1166,21 +1185,22 @@ impl Library {
         Ok(old)
     }
 
-    /// Decides whether the pages at these places of captures are left out of exports, or are fine.
+    /// Decides whether the pages at these places of captures are left out of exports, and notes what
+    /// about captures is `fine`; see `accept`.
     /// Returns what held before for each of the captures, which `unmark` takes to undo it.
-    pub fn mark(&self, book: &str, pages: &[(String, String)], out: Option<bool>, fine: Option<bool>) -> Res<Vec<Marks>> {
+    pub fn mark(&self, book: &str, pages: &[(String, String)], out: bool, fine: &[(String, String)]) -> Res<Vec<Marks>> {
         self.edit(book, |o| {
             let mut was: Vec<Marks> = Vec::new();
-            for (shot, place) in pages {
+            for ((shot, what), seen) in pages.iter().map(|p| (p, false)).chain(fine.iter().map(|f| (f, true))) {
                 let Some(i) = o.book.now(shot) else { continue };
                 let s = &mut o.book.shots[i];
                 if !was.iter().any(|w| w.shot == s.id) {
                     was.push(Marks { shot: s.id.clone(), out: s.out.clone(), fine: s.fine.clone() });
                 }
-                for (set, on) in [(&mut s.out, out), (&mut s.fine, fine)] {
-                    if let Some(on) = on {
-                        decide(set, place, on);
-                    }
+                if seen {
+                    accept(&mut s.fine, what);
+                } else {
+                    decide(&mut s.out, what, out);
                 }
                 s.marked();
             }
@@ -1288,7 +1308,7 @@ impl Library {
                 return true;
             }
         };
-        let blurred = r.as_ref().is_ok_and(|(p, ..)| p.iter().any(|p| p.blurred));
+        let blurred = r.as_ref().is_ok_and(|(p, ..)| p.iter().any(|p| p.blurred || p.torn));
         let current = self.edit(&j.book, |b| {
             let Some(s) = b.book.shot(&j.shot).filter(|s| s.rev == j.rev) else { return Ok(false) };
             match r {
@@ -1399,7 +1419,7 @@ impl Library {
             r?;
         }
         let own = |p: &Page| Some(color_name(o.of(p.side).color)).filter(|c| *c != color_name(o.color)).unwrap_or_default().to_string();
-        let info = |p: Page| PageInfo { mode: own(&p), side: p.side.code().into(), w: p.w as i64, h: p.h as i64, finger: p.finger, covered: p.covered, blurred: p.blurred, glare: p.glare, laser: p.laser, ..Default::default() };
+        let info = |p: Page| PageInfo { mode: own(&p), side: p.side.code().into(), w: p.w as i64, h: p.h as i64, finger: p.finger, covered: p.covered, blurred: p.blurred, glare: p.glare, torn: p.torn, cut: p.cut, laser: p.laser, ..Default::default() };
         Ok((pages.into_iter().map(info).collect(), ms, dpi))
     }
 
@@ -1454,18 +1474,23 @@ impl Library {
         put(".thumb.jpg", &jpeg::encode(&pix, w, h, 3, 75).map_err(Why::Photo)?)
     }
 
-    /// Where the numbers printed on the pages of a book do not go on as they should: the page, its
-    /// number and the last one before. Counts only pages whose text was read by now.
-    /// Also returns how many are still to be read.
-    pub fn gaps(&self, b: &Book) -> (Vec<(String, usize, numbers::Gap)>, usize) {
+    /// Whether the file of this photo ends too early or is damaged.
+    pub fn torn(&self, book: &str, shot: &str) -> bool {
+        self.snapshot(book).is_ok_and(|b| b.shots.iter().any(|s| s.id == shot && s.pages.iter().any(|p| p.torn)))
+    }
+
+    /// What the numbers printed on the pages of a book say, by the pages whose text was read by now.
+    pub fn numbers(&self, b: &Book) -> Numbers {
         let queue = self.reader.queue(&b.id);
         let mut seen = lock(&self.printed);
+        let mut paper = lock(&self.paper);
         if seen.len() > 1 << 14 {
-            seen.clear(); // pages of long ago
+            (seen.clear(), paper.clear()); // pages of long ago
         }
-        let (mut names, mut pages) = (Vec::new(), Vec::new());
+        let (mut names, mut pages, mut reading) = (Vec::new(), Vec::new(), 0);
+        let half = |s: &Shot, p: &PageInfo| (s.id.clone(), lying(&p.side, s.way).to_string());
         for s in &b.shots {
-            if s.status != Status::Done {
+            if s.status != Status::Done && s.made < 0 {
                 names.extend([(&s.id, 0), (&s.id, 1)]); // nobody knows yet how many there are
                 pages.extend([(true, None), (true, None)]);
                 continue;
@@ -1474,15 +1499,36 @@ impl Library {
                 let leaf = Leaf { book: b.id.clone(), shot: s.id.clone(), rev: s.made, page };
                 if !seen.contains_key(&leaf) {
                     if let Some(t) = fs::read(reader::file(self, &leaf)).ok().and_then(|b| text::read(&b)) {
-                        seen.insert(leaf.clone(), numbers::printed(&t, p.h as f64));
+                        let on_side = turned(&b.options, s, p) != 0;
+                        let mut n = numbers::printed(&t, (p.w as f64, p.h as f64), on_side);
+                        // On its side a number is hard to read. It is still the one that was there before.
+                        if on_side {
+                            n.extend(paper.get(&half(s, p)).into_iter().flatten());
+                            n.sort_unstable();
+                            n.dedup();
+                        }
+                        paper.insert(half(s, p), n.clone());
+                        seen.insert(leaf.clone(), n);
                     }
                 }
                 names.push((&s.id, page));
-                let known = seen.get(&leaf).cloned();
-                pages.push((p.hidden, if known.is_none() && queue.contains(&leaf) { None } else { Some(known.unwrap_or_default()) }));
+                // Made again in other colours, it is still the same paper.
+                let known = seen.get(&leaf).or_else(|| paper.get(&half(s, p))).cloned();
+                let waits = queue.contains(&leaf); // besides pages that were made again since
+                reading += waits as usize;
+                pages.push((p.hidden, if known.is_none() && waits { None } else { Some(known.unwrap_or_default()) }));
             }
         }
-        (numbers::gaps(&pages).into_iter().map(|g| (names[g.at].0.clone(), names[g.at].1, g)).collect(), queue.len())
+        let (own, mut gaps) = numbers::follow(&pages);
+        // Whichever page it was told of, what lies between the same two numbers is the same.
+        let fine: HashSet<&str> = b.shots.iter().flat_map(|s| &s.fine).map(String::as_str).collect();
+        gaps.retain(|g| !g.fine(&fine));
+        let name = |i: usize| format!("{}/{}", names[i].0, names[i].1);
+        Numbers {
+            printed: own.iter().enumerate().filter_map(|(i, n)| Some((name(i), (*n)?))).collect(),
+            gaps: gaps.into_iter().map(|g| (name(g.at), g)).collect(),
+            reading,
+        }
     }
 
     /// Ends the export in work, which leaves nothing behind.
@@ -1501,6 +1547,9 @@ impl Library {
     /// Writes pages into a new file, or a folder of pictures. One at a time.
     pub fn export(&self, book: &str, want: &Wanted) -> Res<Export> {
         self.snapshot(book)?;
+        // A folder that somebody chose is not made anew: its disk may only be away.
+        let there = || if want.dir.as_ref().is_none_or(|d| d.is_dir()) { Ok(()) } else { Err(Fail::bad(msg::NO_FOLDER)) };
+        there()?;
         let stop = Arc::new(AtomicBool::new(false));
         {
             let mut now = lock(&self.exporting);
@@ -1554,8 +1603,11 @@ impl Library {
             go_on()?;
         }
         let failed = if pick.is_some() { 0 } else { b.shots.iter().filter(|s| s.status == Status::Error).count() };
-        let dir = self.root.join("exports");
-        fs::create_dir_all(&dir)?;
+        there()?;
+        let dir = want.dir.clone().unwrap_or_else(|| self.root.join("exports"));
+        if want.dir.is_none() {
+            fs::create_dir_all(&dir)?;
+        }
         let mut name = file_name(&want.name).or(file_name(&b.title)).unwrap_or(b.id.clone());
         if pick.is_some() && file_name(&want.name).is_none() {
             let part: Vec<String> = spans.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect();
@@ -1566,23 +1618,13 @@ impl Library {
         if want.small && file_name(&want.name).is_none() {
             name += say([" (small)", "（小）", "（小）"]);
         }
-        // Never overwrite an earlier export.
-        let end = if want.pictures { "" } else { ".pdf" };
-        let path = (1..).map(|i| dir.join(if i == 1 { format!("{name}{end}") } else { format!("{name} ({i}){end}") })).find(|p| !p.exists()).unwrap();
-        let mut tmp = path.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
         let wrote = |k: usize| tell(&|p| p.written += k);
-        let r = if want.pictures { self.write_pictures(&b, &seen, want.small, &tmp, &go_on, &wrote) } else { self.write_pdf(&b, &title, &seen, want.small, &tmp, &go_on, &wrote) };
-        let r = r.and_then(|done| {
+        let (path, (bytes, read)) = put_new(&dir, &name, (!want.pictures).then_some(".pdf"), |tmp| {
+            let done = if want.pictures { self.write_pictures(&b, &seen, want.small, tmp, &go_on, &wrote) } else { self.write_pdf(&b, &title, &seen, want.small, tmp, &go_on, &wrote) }?;
             go_on()?;
-            fs::rename(&tmp, &path)?;
             Ok(done)
-        });
-        if r.is_err() {
-            let _ = if want.pictures { fs::remove_dir_all(&tmp) } else { fs::remove_file(&tmp) };
-        }
-        r.map(|(bytes, read)| Export { bytes, path, pages: seen.len(), failed, read })
+        })?;
+        Ok(Export { bytes, path, pages: seen.len(), failed, read })
     }
 
     /// Returns the size and the number of pages that can be searched.
@@ -1627,7 +1669,6 @@ impl Library {
 
     /// One JPEG file for each page, in a folder.
     fn write_pictures(&self, b: &Book, seen: &[(&Shot, usize)], small: bool, to: &Path, go_on: &dyn Fn() -> Res<()>, wrote: &dyn Fn(usize)) -> Res<(u64, usize)> {
-        fs::create_dir(to)?;
         let digits = seen.len().to_string().len().max(3);
         let dots = dots(b);
         let mut bytes = 0;
@@ -1693,6 +1734,39 @@ impl Library {
     }
 }
 
+/// Puts something new into a folder in which others have things as well: a file with that ending, or
+/// a folder of files. `make` fills it. Nothing that is there is ever written over, also if it came
+/// just now: a name is taken by making something new with it, which only one can do. If it fails,
+/// nothing is left behind.
+pub fn put_new<T>(dir: &Path, name: &str, file: Option<&str>, make: impl FnOnce(&Path) -> Res<T>) -> Res<(PathBuf, T)> {
+    let take = |more: &str| -> io::Result<PathBuf> {
+        let end = file.unwrap_or("");
+        for i in 1.. {
+            let p = dir.join(if i == 1 { format!("{name}{end}{more}") } else { format!("{name} ({i}){end}{more}") });
+            sys::fill()?;
+            match if file.is_some() { File::create_new(&p).map(drop) } else { fs::create_dir(&p) } {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                r => return r.map(|_| p),
+            }
+        }
+        unreachable!()
+    };
+    let tmp = take(".tmp")?;
+    let r = make(&tmp).and_then(|done| {
+        let path = take("")?;
+        // What takes its place there is empty and ours.
+        if let Err(e) = sys::fill().and_then(|_| fs::rename(&tmp, &path)) {
+            let _ = if file.is_some() { fs::remove_file(&path) } else { fs::remove_dir(&path) };
+            return Err(e.into());
+        }
+        Ok((path, done))
+    });
+    if r.is_err() {
+        let _ = if file.is_some() { fs::remove_file(&tmp) } else { fs::remove_dir_all(&tmp) };
+    }
+    r
+}
+
 /// The pages an export would hold.
 fn leaves(b: &Book) -> impl Iterator<Item = Leaf> + '_ {
     let of = |s: &Shot, i| Leaf { book: b.id.clone(), shot: s.id.clone(), rev: s.made, page: i };
@@ -1704,20 +1778,26 @@ fn map_text(p: &Page) -> Vec<u8> {
     format!("[{}]", v.join(",")).into_bytes()
 }
 
+/// How far somebody turned a page.
+fn turned(book: &Options, s: &Shot, p: &PageInfo) -> i64 {
+    let side = [Side::Left, Side::Right].into_iter().find(|k| k.code() == p.side).unwrap_or(Side::Single);
+    s.over.as_ref().unwrap_or(book).of(side).turn
+}
+
 /// How many dots of the pages of a capture make an inch of paper. Where a photo does not say, its
-/// pages are taken to be as high as the others of the book.
+/// pages are taken to be as high as the others of the book, whatever camera took them.
 fn dots(b: &Book) -> impl Fn(&Shot) -> f64 {
     let options = b.options.clone();
     let high = move |s: &Shot| {
-        s.pages.first().map_or(0.0, |p| {
-            let side = [Side::Left, Side::Right].into_iter().find(|k| k.code() == p.side).unwrap_or(Side::Single);
-            (if s.over.as_ref().unwrap_or(&options).of(side).turn % 180 == 0 { p.h } else { p.w }) as f64
-        })
+        s.pages.first().map_or(0.0, |p| (if turned(&options, s, p) % 180 == 0 { p.h } else { p.w }) as f64)
     };
-    let mut known: Vec<f64> = b.shots.iter().filter(|s| s.status == Status::Done && s.dpi > 0.0 && !s.pages.is_empty()).map(|s| high(s) / s.dpi).collect();
-    known.sort_by(f64::total_cmp);
-    let usual = known.get(known.len() / 2).copied();
-    move |s| if s.dpi > 0.0 { s.dpi } else { usual.map_or(300.0, |u| high(s) / u) }
+    let made = |said: bool| b.shots.iter().filter(move |s| s.status == Status::Done && (s.dpi > 0.0) == said && !s.pages.is_empty());
+    let middle = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let usual = middle(made(true).map(|s| high(s) / s.dpi).collect()).or_else(|| middle(made(false).map(|s| high(s) / 300.0).collect()));
+    move |s| if s.dpi > 0.0 { s.dpi } else { usual.filter(|_| high(s) > 0.0).map_or(300.0, |u| high(s) / u) }
 }
 
 /// Decides the printed size, or 0 where nothing tells it. Only the scanner has a known scale.
@@ -1745,8 +1825,9 @@ fn file_name(title: &str) -> Option<String> {
             o.push('-');
         }
     }
-    let o: String = o.trim_matches(['.', ' ']).chars().take(70).collect();
-    (!o.is_empty()).then_some(o)
+    let o: String = o.trim_start_matches(['.', ' ']).chars().take(70).collect();
+    let o = o.trim_end_matches(['.', ' ']);
+    (!o.is_empty()).then(|| o.into())
 }
 
 #[cfg(test)]

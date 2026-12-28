@@ -142,6 +142,31 @@ struct Cut {
     pix: Vec<u8>,
 }
 
+impl Cut {
+    /// Where there is no print between the first and the last, from column to column.
+    fn gaps(&self) -> Vec<(f64, f64)> {
+        let n = self.n;
+        let m = &self.pix[HIGH * n..2 * HIGH * n]; // green
+        let mut count = [0usize; 256];
+        m.iter().for_each(|&v| count[v as usize] += 1);
+        let tone = |f: f64| {
+            let mut s = 0;
+            count.iter().position(|c| { s += c; s as f64 >= f * m.len() as f64 }).unwrap_or(255) as f64
+        };
+        let (ink, paper) = (tone(0.02), tone(0.7));
+        let dark = ink + (paper - ink) * 0.55;
+        let mut print = vec![false; n];
+        // The lines above and below may reach in, and a rule under the print leaves no gaps.
+        for row in m.chunks_exact(n).take(HIGH - 4).skip(4) {
+            if row.iter().filter(|&&v| (v as f64) < dark).count() * 10 <= n * 7 {
+                row.iter().zip(&mut print).for_each(|(&v, p)| *p |= (v as f64) < dark);
+            }
+        }
+        let ends: Vec<usize> = (0..n).filter(|&x| print[x]).collect();
+        ends.windows(2).filter(|e| e[1] > e[0] + 1).map(|e| (e[0] as f64 + 1.0, e[1] as f64)).collect()
+    }
+}
+
 fn cut_out(m: &Img, s: Strip) -> Cut {
     let n = ((s.long * HIGH as f64 / s.high).round() as usize).clamp(8, engine::WIDEST);
     let mut out = vec![0u8; n * HIGH * 3];
@@ -190,36 +215,83 @@ fn recognise(read: &mut dyn Read, letters: &[char], mut todo: Vec<Cut>) -> Resul
         }
         let (ids, prob) = read.run(&mut x, n, w)?;
         let steps = w / 8;
-        lines.extend(group.iter().enumerate().filter_map(|(i, g)| line(&ids[i * steps..][..steps], &prob[i * steps..][..steps], letters, g.n, &g.s)));
+        lines.extend(group.iter().enumerate().filter_map(|(i, g)| line(&ids[i * steps..][..steps], &prob[i * steps..][..steps], letters, g)));
     }
     Ok(in_reading_order(lines))
 }
 
+/// The reader names a letter this much further on than where its middle is, measured on 50,000
+/// pairs of letters and the paper between them.
+const LATE: f64 = 5.0;
+
 /// Joins the reader's columns to letters: a letter stands for as long as it is named.
-fn line(ids: &[i32], prob: &[f32], letters: &[char], n: usize, s: &Strip) -> Option<Line> {
-    let (mut text, mut mid, mut sure, mut last) = (String::new(), Vec::new(), 0.0, 0);
+fn line(ids: &[i32], prob: &[f32], letters: &[char], c: &Cut) -> Option<Line> {
+    let (s, n) = (&c.s, c.n as f64);
+    let (mut text, mut sure, mut last) = (Vec::<(char, f64)>::new(), 0.0, 0);
     let mut first = 0;
     for (i, (&id, &p)) in ids.iter().zip(prob).enumerate() {
-        let at = |i: usize| ((i as f64 + 0.5) * 8.0 / n as f64 * s.long).min(s.long);
+        let at = |i: usize| ((i as f64 + 0.5) * 8.0 - LATE).min(n);
         if id > 0 && id == last {
-            *mid.last_mut().unwrap() = (at(first) + at(i)) / 2.0;
+            text.last_mut().unwrap().1 = (at(first) + at(i)) / 2.0;
         } else if id > 0 {
-            text.push(*letters.get(id as usize - 1)?);
-            mid.push(at(i));
+            text.push((*letters.get(id as usize - 1)?, at(i)));
             sure += p;
             first = i;
         }
         last = id;
     }
-    let count = mid.len();
-    if text.trim().is_empty() || sure < 0.5 * count as f32 {
+    if text.iter().all(|l| l.0 == ' ') || sure < 0.5 * text.len() as f32 {
         return None;
     }
+    space(&mut text, &c.gaps());
+    let (text, mid): (String, Vec<f64>) = text.into_iter().map(|(l, x)| (l, x / n * s.long)).unzip();
+    let count = mid.len();
     let half = if count > 1 { (mid[count - 1] - mid[0]) / (count - 1) as f64 / 2.0 } else { s.high.min(s.long) / 2.0 };
     let mut cut = vec![(mid[0] - half).max(0.0)];
     cut.extend(mid.windows(2).map(|m| (m[0] + m[1]) / 2.0));
     cut.push((mid[count - 1] + half).min(s.long));
     Some(Line { text, cut, x: s.x, y: s.y, dx: s.dx, dy: s.dy, high: s.high })
+}
+
+/// The reader leaves out a tenth of the spaces between words, but the paper there shows. Adds them
+/// to letters and their middles, from the `gaps` without print in the line.
+fn space(text: &mut Vec<(char, f64)>, gaps: &[(f64, f64)]) {
+    let alone = |c: char| c != ' ' && c < '\u{250}'; // of a script that puts spaces between words
+    let mut steps: Vec<f64> = text.windows(2).filter(|p| alone(p[0].0) && alone(p[1].0)).map(|p| p[1].1 - p[0].1).collect();
+    if steps.len() < 4 {
+        return;
+    }
+    steps.sort_by(f64::total_cmp);
+    let step = steps[steps.len() / 2];
+    let wide: Vec<(f64, f64)> = gaps.iter().filter(|g| g.1 - g.0 >= 0.45 * step).map(|g| ((g.0 + g.1) / 2.0, g.1 - g.0)).collect();
+    let near = 0.25 * step;
+    // Whether a space has been read between two letters where there is no gap. It belongs to one
+    // next to it then.
+    let stray = |a: Option<&(char, f64)>, s: Option<&(char, f64)>, b: Option<&(char, f64)>| match (a, s, b) {
+        (Some(a), Some((' ', _)), Some(b)) => !wide.iter().any(|g| a.1 + near <= g.0 && g.0 <= b.1 - near),
+        _ => false,
+    };
+    let mut new = Vec::new();
+    for &(at, width) in &wide {
+        let k = text.partition_point(|l| l.1 <= at);
+        if k == 0 || k == text.len() {
+            continue;
+        }
+        let (a, b) = (text[k - 1], text[k]);
+        // A narrow figure has as much paper around it, and none belongs before a comma.
+        let close = a.0.is_ascii_digit() && b.0.is_ascii_digit() || ".,;:!?)]}%".contains(b.0) || "([{".contains(a.0);
+        if !alone(a.0) || !alone(b.0) || width < step * if close { 1.2 } else if a.0 == '1' || b.0 == '1' { 0.8 } else { 0.0 } {
+            continue;
+        }
+        let get = |i: usize| text.get(i);
+        let before = at - a.1 < near && k >= 3 && stray(get(k - 3), get(k - 2), get(k - 1));
+        let after = b.1 - at < near && stray(get(k), get(k + 1), get(k + 2));
+        if !before && !after {
+            new.push((k, at));
+        }
+    }
+    new.dedup_by_key(|n| n.0);
+    new.into_iter().rev().for_each(|(k, at)| text.insert(k, (' ', at)));
 }
 
 /// Left, top, right and bottom.
@@ -333,12 +405,60 @@ mod tests {
     fn repeated_columns_are_one_letter() {
         let s = Strip { x: 0.0, y: 0.0, dx: 1.0, dy: 0.0, long: 160.0, high: 48.0 };
         let ids = [0, 1, 1, 1, 0, 1, 2, 2, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        let l = line(&ids, &[0.9; 20], &['甲', 'b', 'c', 'd', 'e', 'f', 'g'], 160, &s).unwrap();
+        let c = |n| Cut { s, n, pix: vec![255; n * HIGH * 3] };
+        let l = line(&ids, &[0.9; 20], &['甲', 'b', 'c', 'd', 'e', 'f', 'g'], &c(160)).unwrap();
         assert_eq!(l.text, "甲甲bg");
         assert_eq!(l.cut.len(), 5);
         assert!(l.cut.windows(2).all(|c| c[0] < c[1]), "{:?}", l.cut);
-        assert!(line(&ids, &[0.3; 20], &['x'; 9], 160, &s).is_none(), "guesses are left out");
-        assert!(line(&[0; 9], &[0.9; 9], &['x'; 9], 72, &s).is_none());
+        assert!(line(&ids, &[0.3; 20], &['x'; 9], &c(160)).is_none(), "guesses are left out");
+        assert!(line(&[0; 9], &[0.9; 9], &['x'; 9], &c(72)).is_none());
+    }
+
+    /// Spaces that the reader has left out are seen in the picture, wherever it says the letters
+    /// are, as long as that is not off by half a letter. None is made up.
+    #[test]
+    fn words_are_kept_apart() {
+        let cases = [
+            ("So she was considering in her own mind", "Soshewas considering inherown mind"),
+            ("waistcoat-pocket, and looked at it", "waistcoat-pocket,andlookedat it"),
+            ("figures 11 and 1911 stay", "figures11 and1911 stay"),
+            ("in Section 1.1, we (as in 1) show", "inSection1.1,we (as in1)show"),
+            ("nothing to do here", "nothing to do here"),
+        ];
+        for (full, read) in cases {
+            for off in [-5i32, -2, 0, 2, 5] {
+                // Letters of all widths, as they are printed, and between words a little more paper.
+                let (mut x, mut mids, mut print) = (6usize, Vec::new(), Vec::new());
+                for c in full.chars() {
+                    let wide = match c { ' ' => { x += 7; continue } 'i' | 'l' | 't' | '1' | ',' | '.' | '-' => 5, 'm' | 'w' => 19, _ => 12 };
+                    let side = if c == '1' { 4 } else { 1 };
+                    print.push((x + side, x + side + wide));
+                    mids.push((c, x + side + wide / 2));
+                    x += wide + 2 * side;
+                }
+                let n = (x + 6).div_ceil(8) * 8;
+                let mut c = Cut { s: Strip { x: 0.0, y: 0.0, dx: 1.0, dy: 0.0, long: n as f64, high: 48.0 }, n, pix: vec![250; n * HIGH * 3] };
+                for (a, b) in print {
+                    for y in 12..36 {
+                        (a..b).filter(|x| (x + y) % 3 == 0).for_each(|x| (0..3).for_each(|p| c.pix[(p * HIGH + y) * n + x] = 20));
+                    }
+                }
+                // What the reader says: the letters without the spaces that it misses.
+                let mut left = mids.iter();
+                let mut text: Vec<(char, f64)> = Vec::new();
+                for r in read.chars() {
+                    let at = if r == ' ' { text.last().unwrap().1 + 8.0 } else { left.next().unwrap().1 as f64 + off as f64 * 0.5 };
+                    text.push((r, at));
+                }
+                space(&mut text, &c.gaps());
+                assert_eq!(text.iter().map(|l| l.0).collect::<String>(), full, "{off}");
+                assert!(text.windows(2).all(|t| t[0].1 <= t[1].1), "{text:?}");
+            }
+        }
+        // Scripts without spaces get none.
+        let mut t: Vec<(char, f64)> = "武陵人捕魚為業，緣溪行".chars().enumerate().map(|(i, c)| (c, i as f64 * 40.0)).collect();
+        space(&mut t, &(0..10).map(|i| (i as f64 * 40.0 + 10.0, i as f64 * 40.0 + 30.0)).collect::<Vec<_>>());
+        assert!(t.iter().all(|c| c.0 != ' '));
     }
 
     #[test]

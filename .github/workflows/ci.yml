@@ -27,6 +27,9 @@ jobs:
       # The interface, in the browser that these machines come with. Those for ARM have none.
       - if: matrix.os != 'ubuntu-24.04-arm'
         run: node tests/ui.mjs target/release/flatspread demo pictures
+      # And in the window of the Mac app, with its menus and panels
+      - if: runner.os == 'macOS'
+        run: node tests/window.mjs target/release/flatspread demo
       # Other ways through the interface with every upload; docs/verification.md says how to repeat one
       - if: matrix.os != 'ubuntu-24.04-arm'
         run: node tests/walk.mjs target/release/flatspread demo 20 $((GITHUB_RUN_NUMBER * 20))
