@@ -67,15 +67,17 @@ static void drag(NSPoint a, NSPoint b) {
 	mouse(NSEventTypeLeftMouseUp, b);
 }
 // The window lies in the corner of the screen, so that both count alike.
-static void wheel(NSPoint p, int lines, int points) {
+// `when` is the time that the fingers moved, which the event bears however late it arrives.
+static void wheelAt(uint64_t when, NSPoint p, int lines, int points) {
 	onMain(^{
 		CGEventRef e = CGEventCreateScrollWheelEvent(NULL, points ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 1, points ? points : lines);
-		CGEventSetTimestamp(e, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+		CGEventSetTimestamp(e, when);
 		CGEventSetLocation(e, CGPointMake(p.x, NSScreen.screens[0].frame.size.height - p.y));
 		[d.web scrollWheel:[NSEvent eventWithCGEvent:e]];
 		CFRelease(e);
 	});
 }
+static void wheel(NSPoint p, int lines, int points) { wheelAt(clock_gettime_nsec_np(CLOCK_UPTIME_RAW), p, lines, points); }
 
 // Two fingers that open or close. There is no way to ask the system for such an event.
 @interface Fingers : NSEvent
@@ -149,7 +151,8 @@ static void script(void) {
 	wheel(mid, -1, 0);
 	expect(@"a notch of the wheel turns the page", at, @"1");
 	rest(.6);
-	for (int i = 0; i < 12; i++) { wheel(mid, 0, -(int[]){2, 9, 22, 34, 30, 24, 18, 12, 8, 5, 3, 1}[i]); rest(.016); }
+	uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	for (int i = 0; i < 12; i++) { wheelAt(began + i * 16000000ull, mid, 0, -(int[]){2, 9, 22, 34, 30, 24, 18, 12, 8, 5, 3, 1}[i]); rest(.016); }
 	expect(@"a push on the touchpad turns one page", at, @"2");
 	rest(.8);
 	expect(@"and no more than one", at, @"2");
