@@ -1,4 +1,4 @@
-# CZUR ET26 Pro: device notes
+# CZUR ET26 Pro (ET Max): device notes
 
 How the scanner talks over USB, worked out so that other software can use it.
 

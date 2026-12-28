@@ -64,7 +64,7 @@ The interface speaks English, 繁體中文 and 简体中文.
 ### Where the official app is stronger
 
 Word, Excel and TXT output, formulas and barcodes, watermarks, TIFF, printing, projector recording and
-cloud storage: Flatspread has none of these, and has only been tried with the ET26 Pro. If you need them, or have
+cloud storage: Flatspread has none of these, and has only been tried with the ET26 Pro (ET Max). If you need them, or have
 another model, use the official software. Both can be installed; only one at a time can connect to the
 scanner.
 
@@ -83,7 +83,7 @@ use it.</sub>
 
 | | |
 |---|---|
-| CZUR ET26 Pro on macOS (Apple silicon) | Works; used for more than 250 captures of two pages |
+| CZUR ET26 Pro, also sold as ET Max, on macOS (Apple silicon) | Works; used for more than 250 captures of two pages |
 | Brightness buttons in the window | Work: confirmed in photos, from darker for glossy paper to brighter |
 | + and − on the scanner itself | Do nothing. We have not seen the scanner send anything when they are pressed. For similar models the maker describes them as zoom keys for a display on HDMI |
 | Light, wooden and colored desks | A white book on a white sheet was scanned for real; the other colors were tested with pictures put together on the computer |
