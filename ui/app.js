@@ -326,7 +326,7 @@ function press(seg, v) { for (const b of seg.children) b.setAttribute('aria-pres
 
 // What has come in since the last look. The scanner says so aloud, because one looks at the book.
 let known = new Set(), news = new Map(), missed = new Set(), follow = true; // known: pages that were there before, also those taken out by now
-let newest = '', strayed = false; // the capture taken last; and whether the end of the book is to be seen again when captures go on there
+let newest = '', strayed = false, fromEnd = false; // the capture taken last; whether the end of the book is to be seen again when captures go on there, and when what was begun is cancelled
 const latest = new Map(); // the same for the other books
 // Captures whose page numbers may still turn out to jump: some do only with the pages after them.
 // Once the numbers have been read, nothing is said until the next capture.
@@ -694,7 +694,7 @@ const renew = (box, rows, what) => {
 };
 // What was taken out of the book, the latest first. What an undo took out is not told of as long as a
 // redo brings it back.
-const outside = () => (S.book?.removed || []).filter(r => !r.undone || !S.steps?.redo.length).reverse();
+const outside = () => { const soon = new Set((S.steps?.redo || []).flatMap(s => s.at.map(a => away.get(a.split('/')[0])))); return (S.book?.removed || []).filter(r => !r.undone || !soon.has(away.get(r.shot.id))).reverse(); };
 function goneList() {
   const out = outside(); if (!out.length) return $('gone').close();
   // Where it was, by what is there now
@@ -702,12 +702,12 @@ function goneList() {
   const now = out.map(r => r.shot.id + near(r)).join(); if ($('goneList').dataset.now === now) return; $('goneList').dataset.now = now;
   $('goneAll').hidden = out.length < 2;
   renew($('goneList'), out.map((r, k) => {
-    const s = r.shot, d = el('div'), i = el('img'), b = el('button', '', t('Put back')), when = t('Added {when}', { when: new Date(s.added).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' }) }); i.loading = 'lazy'; i.src = i.dataset.small = `/removed/${bookId}/${s.id}`; i.alt = '';
+    const s = r.shot, d = el('div'), i = el('img'), b = el('button', '', t('Put back')); i.loading = 'lazy'; i.src = i.dataset.small = `/removed/${bookId}/${s.id}`; i.alt = '';
     const p = el('button', 'look'); p.append(i); p.setAttribute('aria-label', t('Larger') + t(': ') + [count(s.pages.length || 1), near(r)].filter(Boolean).join(t(', '))); p.setAttribute('aria-expanded', false);
     p.onclick = () => { const big = d.classList.toggle('big'); i.src = i.dataset.small + (big ? '/full' : ''); p.setAttribute('aria-expanded', big); d.scrollIntoView({ block: 'nearest' }); };
-    b.setAttribute('aria-label', [`${t('Put back')} ${k + 1}/${out.length}`, count(s.pages.length || 1), near(r), when].filter(Boolean).join(t(', ')));
+    b.setAttribute('aria-label', [`${t('Put back')} ${k + 1}/${out.length}`, count(s.pages.length || 1), near(r)].filter(Boolean).join(t(', ')));
     b.onclick = doing(() => () => { if (!shot(s.id)) { returned = s.page; return change('restore', { shots: [s.id] }, ['Put back: {what}.'], [s.page]); } });
-    d.append(p, el('span', 'small', [count(s.pages.length || 1), near(r)].filter(Boolean).join(' · ')), el('span', 'dim small', when), b); return d;
+    d.append(p, el('span', 'small', [count(s.pages.length || 1), near(r)].filter(Boolean).join(' · ')), b); return d;
   }), 'button:not(.look)');
 }
 $('goneAll').onclick = doing(() => { const out = outside().map(r => r.shot.page); return () => { returned = out[0]; return change('restore', { shots: out }, ['Put back: {what}.'], out); }; });
@@ -1011,14 +1011,15 @@ const toShutter = shown => {
 // What the next photo is for: it takes the place of a page, or goes before one. The scanner waits
 // with automatic capture until that is done and the book lies open at its end again.
 const meant = (replace = '', before = '') => inLine('target', { book: bookId, replace, before });
-const aimed = async (...how) => { const b = bookId; if (!await online()) return; await landed(); if (b !== bookId) return; strayed ||= follow; follow = false; await meant(...how); toShutter(true); };
+const aimed = async (...how) => { const b = bookId; if (!await online()) return; await landed(); if (b !== bookId) return; if (!S.scanner.retake && !S.scanner.before) fromEnd = follow; strayed ||= follow; follow = false; await meant(...how); toShutter(true); };
 const retake = act(id => aimed(id)), insert = act(id => aimed('', id));
 $('vRe').onclick = () => { $('viewer').close(); retake(cur); };
 $('vIns').onclick = () => { $('viewer').close(); insert(cur); };
 const over = act(async () => {
   if (S.scanner.taking) { await landed(); await refresh(); } // that photo was still for it
   if (S.scanner.retake || S.scanner.before) { tell(t('Cancelled.')); await meant(); }
-  if (strayed && !narrow.matches) toEnd(); strayed = false;
+  if (!fromEnd) return; // one had gone elsewhere before
+  if (!narrow.matches) toEnd(); strayed = fromEnd = false;
 });
 // While a photo is on its way, it is the one that is meant.
 $('lastRe').onclick = act(async () => { if (S.scanner.taking) { await landed(); await refresh(); } if (newestShot()) await retake(newestShot().page); });
@@ -1220,7 +1221,7 @@ function photoMenu(e, id, x) {
   const many = sel.has(id) && sel.size > 1, ids = many ? shotsPicked() : [id], ps = list.filter(y => ids.includes(y.s.page) && y.p), bad = ps.filter(flawed), inside = $('viewer').open, some = x?.p ? [x] : ps;
   // The photo may be taken again while one chooses: then it is the new one that is meant.
   const now = ys => list.filter(y => y.p && ys.some(x => x.s.page === y.s.page && lies(x) === lies(y))), hide = (ys, hidden) => doing(() => askHide(now(ys), hidden));
-  const out = f => () => { if (inside) $('viewer').close(); f(id); }, off = some.filter(y => !y.p.hidden), left = some.filter(y => y.p.hidden), flags = x?.p && flawed(x) ? [x] : bad;
+  const out = f => () => { if (inside) $('viewer').close(); f(id); }, off = some.filter(y => !y.p.hidden), left = some.filter(y => y.p.hidden), flags = x?.p ? bad.filter(y => y === x) : bad; // of the page that was clicked, never of the one beside it
   menu(e, many ? [
     [t('Export'), () => exportPanel(true), $('pExport').disabled], !$('pHide').hidden && [t('Leave out'), () => $('pHide').click(), $('pHide').disabled], !$('pShow').hidden && [t('Include'), () => $('pShow').click()],
     bad.length && [t('Pages are fine'), () => $('pFine').click()], [t('Move…'), () => moverFor(ids)], [t('Remove'), () => $('pDel').click()],
@@ -1347,14 +1348,14 @@ function bookList() {
     l.append(m); return l;
   }), ...S.binned.map(b => {
     const l = el('li', 'note'), k = el('button', '', t('Put back')); l.append(el('span', 'grow', t('“{book}” will go to the Trash when you quit Flatspread.', { book: b.title })), k); k.setAttribute('aria-label', t('Put back') + t(', ') + b.title);
-    k.onclick = doing(() => () => putBack(b)); return l;
+    k.onclick = doing(() => () => putBack(b, !bookId)); return l;
   }), ...S.broken.map(id => {
     const l = el('li', 'note'), b = el('button', '', t('Rebuild')); l.append(el('span', 'grow', t('The data file of “{book}” cannot be read. The photos are still there, and the book can be made again from them.', { book: id })), b);
     b.onclick = act(async () => { await api(`books/${id}/rescue`, {}); await refresh(); bookList(); }); return l;
   })], '.icon,button:not(.open)');
   $('booksName').textContent = t(S.books.length ? 'Books' : 'New book');
 }
-$('booksBtn').onclick = () => { bookList(); modal($('books')); $('newTitle').focus(); };
+$('booksBtn').onclick = () => { $('newTitle').value = ''; bookList(); modal($('books')); $('newTitle').focus(); };
 let founding = false; // a second Enter would start another book, without a title
 $('newBook').onsubmit = doing(e => { e.preventDefault(); if (founding) return; founding = true; const v = $('newTitle').value; $('newTitle').value = ''; return async () => { try { await newBook(v); } finally { founding = false; } }; });
 for (const d of ['books', 'gone', 'files', 'mover', 'exporter']) { let out = false; const off = e => { const r = $(d).getBoundingClientRect(); return e.target === $(d) && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); }; $(d).onpointerdown = e => { out = off(e); }; $(d).onclick = e => { if (out && off(e)) $(d).close(); out = false; }; $(d).querySelector('.shut').onclick = () => $(d).close(); }
@@ -1364,7 +1365,7 @@ function steps(on) {
   e.dataset.now = now;
   const li = (m, b) => { const l = el('li'); l.append(el('span', '', m)); if (b) l.append(b); return l; };
   const go = el('button', 'primary', t(link === 'connecting' ? 'Connecting…' : 'Connect scanner')); go.disabled = link === 'connecting'; go.onclick = join;
-  const ol = el('ol'); ol.append(...on ? [] : [li(t('Switch the scanner on and plug in its USB cable.')), li(t('Connect it to this app.'), go)], li(t('Open the book flat under it and press Space.')));
+  const ol = el('ol'); ol.append(...on ? [] : [li(t('Switch the scanner on and plug in its USB cable.')), li(t('Connect it to this app.'), go)], li(t('Open the book flat under the scanner and press Space.')));
   const files = el('p', 'row'), get = el('button', '', t('Import photos')); get.onclick = () => $('file').click(); files.append(get, el('span', 'dim', t('You can also drop photos here.')));
   e.replaceChildren(el('h2', '', t(bookId ? 'This book has no pages yet' : S.books.length ? 'No book open' : 'Scan your first book')), ol, files);
 }
@@ -1532,7 +1533,7 @@ addEventListener('keydown', e => {
     e.preventDefault(); e.stopImmediatePropagation(); } else pressed = { key: once ? e.key : '', t: e.timeStamp };
 }, true);
 
-function byKeys(on) { if (keyed !== on) { keyed = on; standing(); hint(); } }
+function byKeys(on) { if (keyed !== on) { keyed = on; document.documentElement.classList.toggle('mouse', !on); standing(); hint(); } }
 // A name in the title is said once; in both places it would be said twice.
 for (const b of all('.icon[aria-label],#size')) { b.title = b.getAttribute('aria-label'); b.removeAttribute('aria-label'); if (b.tagName === 'BUTTON') { const s = el('span', 'face'); s.setAttribute('aria-hidden', true); s.append(...b.childNodes); b.append(s); } }
 addEventListener('pointerdown', () => { joining = false; byKeys(false); }, true);
@@ -1601,9 +1602,9 @@ addEventListener('keydown', e => {
   if (document.querySelector('dialog[open]')) return;
   if ((e.metaKey || e.ctrlKey) && e.key === 'a' && list.length) { e.preventDefault(); chooseAll(); }
   // The arrow keys reach the pages from wherever they mean nothing else.
-  if (/^Arrow|^(Home|End)$/.test(e.key) && list.length && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.target === document.body || e.target.matches('button:not([role])')) && !e.target.closest('.pop,#menu')) { e.preventDefault(); if (nth(focusKey) < 0) focusKey = S.book.shots[0].page; grid(); return focusTile(); }
+  if (/^Arrow|^(Home|End)$/.test(e.key) && list.length && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.target === document.body || e.target.matches('button:not([role])')) && !e.target.closest('.pop,#menu')) { e.preventDefault(); const all = S.book.shots; focusKey = (e.key === 'Home' ? all[0] : e.key === 'End' ? all.at(-1) : visible(focusKey) ? shot(focusKey) : all.find(s => visible(s.page)) || all[0]).page; grid(); return focusTile(); }
   // First back to where Space takes the photo, as it says there, then away from what the photo is for
-  if (e.key === 'Escape') { const told = !$('shot').hidden && $('shot').className === 'typing'; if (band) letGo(true); else if (sel.size || picking) { if (sel.size) tell(t('Nothing is selected any more.')); clear(); if (document.activeElement === $('pick')) document.activeElement.blur(); /* Enter would begin again */ if (told) toShutter(); } else if (!elsewhere() && S.scanner.status === 'on' && (S.scanner.retake || S.scanner.before)) over(); else toShutter(); }
+  if (e.key === 'Escape') { const told = !$('shot').hidden && $('shot').className === 'typing'; if (band) letGo(true); else if (!elsewhere() && S.scanner.status === 'on' && (S.scanner.retake || S.scanner.before)) over(); /* its button says Esc */ else if (sel.size || picking) { if (sel.size) tell(t('Nothing is selected any more.')); clear(); if (document.activeElement === $('pick')) document.activeElement.blur(); /* Enter would begin again */ if (told) toShutter(); } else toShutter(); }
   if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size && !e.repeat) $('pDel').click();
   if (e.code === 'Space' && !held) { e.preventDefault(); if (!$('scan').hidden && !e.repeat) $('shoot').disabled ? sound(false) : shoot(); }
   // With a page reached by the keys, that is the one meant.

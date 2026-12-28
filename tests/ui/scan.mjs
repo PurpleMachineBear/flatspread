@@ -42,6 +42,14 @@ test('a page is taken again and keeps its place', scan(3), async () => {
   // The viewer goes along when its photo is taken again.
   await view(3); await ev(`api('scanner/shoot', { book: bookId, replace: '${b}' })`); await until(`S.book.shots[1].id !== '${was}' && ${idle}`); assert.match(await text('#vPos'), /^Pages 3–4/); await undo(); await until(`S.book.shots[1].id === '${was}'`); assert.match(await text('#vPos'), /^Pages 3–4/);
 });
+test('a retake that is cancelled leaves the list where it was, and what is selected', scan(9), async () => {
+  const [a, b] = await ids(), last = async () => (await ids()).at(-1), at = () => ev('scroller.scrollTop'), top = () => ev('(scroller.scrollTop = 0, 1)').then(frames); await look(1000, 600); await ev('(toEnd(), 1)'); await frames();
+  // Begun at the end of the book, it goes back there, whether it is done or not.
+  await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); await top(); await key('Escape'); await until('!S.scanner.retake'); await until(`visible('${await last()}')`);
+  await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); const was = await ev('S.book.shots[0].id'); await key(' '); await until(`!S.scanner.retake && S.book.shots[0].id !== '${was}' && ${idle}`);
+  await top(); await click(tick(3)); await key('r'); await until('S.scanner.retake'); await wait(700); const y = await at(); await key('Escape'); await until('!S.scanner.retake'); await wait(500); assert.equal(await at(), y, 'one had gone elsewhere'); assert.deepEqual(await ev('[...sel]'), [b]); await key('Escape'); assert.equal(await ev('sel.size'), 0);
+  await shoot(); await until(`visible('${await last()}')`);
+});
 test('after a retake automatic capture waits until the book is back in place', scan(3), async () => {
   const held = 'S.scanner.held && !S.scanner.auto && !$("armed").hidden', [a] = await ids();
   await auto(); await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake && !S.scanner.auto'); assert.equal(await ev('$("auto").disabled'), true); await reload('list.length'); await until('frames && !$("armed").hidden'); assert.match(await text('#armedMsg'), /^Retaking pages 1–2/);

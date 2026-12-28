@@ -56,6 +56,10 @@ test('pages that are left out or out of the book are told of by how many they ar
 });
 test('the arrow keys reach the pages from wherever they mean nothing else', read(9), async () => {
   const at = () => ev('nth(document.activeElement.dataset?.id)'); await key('ArrowRight'); assert.equal(await at(), 0); await key('ArrowRight'); await key('ArrowRight'); assert.equal(await at(), 2); await ev('(document.activeElement.blur(), 1)'); await key('ArrowLeft'); assert.equal(await at(), 2, 'it begins where one was'); await key('End'); assert.equal(await at(), 8);
+  await ev('(document.activeElement.blur(), 1)'); await key('Home'); assert.equal(await at(), 0); await ev('(document.activeElement.blur(), 1)'); await key('End'); assert.equal(await at(), 8);
+  await look(1000, 600); await key('Home'); await ev('(toEnd(), 1)'); await wait(500); await ev('(document.activeElement.blur(), 1)'); await key('ArrowLeft'); assert.equal(await ev('visible(document.activeElement.dataset.id) && nth(document.activeElement.dataset.id) > 0'), true, 'it begins with what is seen');
+  // A page that was opened with the mouse has no frame afterwards: Space takes a photo there.
+  const ring = () => ev('getComputedStyle(cards.get(focusKey)).outlineStyle'); await key('Home'); assert.notEqual(await ring(), 'none'); await click(pg(1)); await until('$("viewer").open'); await click('#vClose'); await until('!$("viewer").open'); assert.equal(await ring(), 'none');
   // Not in a panel, nor in a field, nor where they move something else.
   await click('#optsBtn'); await key('ArrowDown'); assert.equal(await at(), -1); await key('Escape'); await click('#title'); await key('ArrowLeft'); assert.equal(await active(), 'title'); await key('Escape');
 });
@@ -119,6 +123,7 @@ test('pages are moved behind a page by its number', read(9), async () => {
 });
 test('what an undo took out is told of only once no redo brings it back', scan(2), async () => {
   const all = await ids(); await shoot(); await undo(); assert.equal(await shown('#goneRow'), false); await redo(); await undo(); await click(tick(1)); await click('#pHide'); await settled(); assert.equal(await text('#goneN'), 'Removed: 2 pages');
+  await undo(); assert.equal(await text('#goneN'), 'Removed: 2 pages', 'the redo is of something else'); assert.equal(await shown('#goneRow'), true);
   await click('#goneBtn'); await click('#goneList button:not(.look)'); await settled(); assert.equal((await ids()).length, all.length + 1);
 });
 test('removed pages wait in a list, and are put back one by one or all at once', scan(4), async () => {
@@ -148,6 +153,7 @@ test('the other button shows what can be done', scan(4), async () => {
 });
 test('the menu means the photo that is there, and one page of it', scan(4), async () => {
   const [, id] = await ids(), n = 4; await wrong({ [id + '/0']: { blurred: true }, [id + '/1']: { glare: true } }); await right(pg(4)); await click(item('Page is fine')); await settled(); assert.deepEqual(await ev('toCheck.map(x => x.no)'), [3]); assert.equal(await text('#toastMsg'), 'No longer marked: page 4.');
+  await right(pg(4)); assert.equal(await ev('[...$("menu").children].some(b => /fine/.test(b.textContent))'), false, 'it would be the page beside it that is fine'); await key('Escape');
   // The photo is taken again while the menu is open.
   for (const [what, came] of [['Select', 'sel.size === 1'], ['Retake', 'S.scanner.retake'], ['Move…', '$("mover").open'], ['Remove both pages', 'S.book.shots.length === 3']]) {
     await right(pg(3)); const was = await ev(`shot('${id}').id`); await ev(`api('scanner/shoot', { book: bookId, replace: '${id}' })`); await until(`shot('${id}').id !== '${was}' && ${idle}`); await click(item(what)); await until(came); if (what === 'Retake') assert.match(await text('#armedMsg'), /pages 3–4/); if (what === 'Move…') assert.match(await text('#moverName'), /pages 3–4/);
