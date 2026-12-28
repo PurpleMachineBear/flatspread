@@ -25,7 +25,7 @@ in the table.
 | Pages missing from a book are told by the numbers printed on the others, whichever of these are left out of the export; and nothing is told where none is missing, or before enough was read | books of 14 and 16 pages, every choice of pages left out or not yet read; any block of pages missing from books of up to 200 | the code of the app |
 
 The number of steps is the one real limit: a mistake that needs a longer way than that is not found.
-`PROOF_DEPTH=5` goes one further, through 4 million states for the undo. It takes some five minutes
+`PROOF_DEPTH=5` goes one further, through 4 million states for the undo. It takes five to ten minutes
 and is done with every upload. Of each state only two sums of 64 bits are kept; that two states
 share both and one is therefore skipped is possible in theory.
 

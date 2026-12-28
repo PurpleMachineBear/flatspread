@@ -17,13 +17,13 @@ trademarks belong to their owner.
 
 CZUR Scanner flattens with the lasers too, and captures by itself when you turn a page. These
 numbers are from one Mac (M4 Pro); the notes below say how they were measured and where the
-comparison falls short.
+comparison falls short. CZUR also has a newer app, Image+, which was not measured.
 
 | | Flatspread | Official CZUR Scanner 5.5.5 |
 |---|---|---|
 | Pages flattened by the official app: lines of text off straight, per 100 mm | **0.02 mm** after Flatspread has taken over | 0.43 mm ¹ |
 | Time for one photo of two pages | **about 0.1 s** | about 2.1 s ² |
-| Size of the app | **85 MB**, with text recognition | 2.6 GB |
+| Size of the app | **86 MB**, with text recognition | 2.6 GB |
 | After you quit | **nothing keeps running** | background programs keep running as root ³ |
 | Source code | **open**, MIT license | closed |
 
@@ -32,45 +32,34 @@ comparison falls short.
   text on the page to solve for what is left.
 - **Faster.** The image processing is written from scratch, decodes each photo on all cores at once, and
   uses their vector instructions. You scan as fast as you can turn pages.
-- **Smaller.** No built-in browser, no big libraries. Most of the 85 MB are the text recognition models.
+- **Smaller.** No built-in browser, no big libraries. Most of the 86 MB are the text recognition models.
 - **Lets go of the scanner.** After you disconnect, nothing of it is left in the system.
 
 Also good to know:
 
-- Works on light, wooden and colored desks too, not only on a dark background, and with dark covers.
-- Fingers at the edge of a page are removed. Where one may hide text the page is marked; move the finger,
-  press R, and the words it hid come from the second photo. The same goes for print that is lost in the
-  glare of the lamps.
-- Blurred captures are taken again automatically.
-- Tells you when the printed page numbers jump, so that a page you skipped is noticed before the
-  book is back on the shelf. New captures can be inserted at that place. This uses text recognition;
-  on Linux it only knows after a searchable PDF was exported.
-- Pencil, pale ruled lines and tints stay; what shines through from the other side of the paper goes.
-  In black and white, pictures and colored areas keep their tones as small dots, as in a newspaper.
-- Export the whole book or the pages you select: PDF in full quality or as a small file (about
-  150 dpi), or one JPEG per page. Leave out, remove or rearrange pages, many at a time if you like: draw a frame around them with the mouse, or press Select and click them.
-  The two pages of a photo are selected together; one page alone is left out by the button on it.
-  The right mouse button shows what else can be done with a page.
-- Any photo, or all that are selected, can have its own colors and be turned by itself; “Original”
-  keeps the color of the paper. Pages can be worked on by keyboard alone, and what happens is
-  announced to screen readers. Every step can be undone and redone, the pages it concerned are
-  shown, and removed pages wait in a list
-  from which they can be put back.
-- See a page beside the photo it came from. Enlarged, both show the same place and move together. The
-  wheel turns the pages, and Ctrl or ⌘ with the wheel, or a pinch, enlarges them.
-- Drag the lines between the live picture, the last capture and the pages to give each the room you want.
-- Margins upright, covers and picture pages flat as well, and all pages of a book on one size.
-- Searchable PDF in the original paper size. Chinese, English and Japanese are recognized on your
+- **Any desk.** Light, wooden and colored ones work too, and so do dark covers.
+- **Fingers and glare.** Fingers at the edge are removed. Where one may hide text, or the lamps glare, the
+  page is marked: press R, and what was hidden comes from the second photo. Blurred captures are taken again automatically.
+- **Missing pages.** When the printed page numbers jump, you are told which pages are missing before the
+  book is back on the shelf, and can insert them right there. This uses text recognition; on Linux it only
+  knows after a searchable PDF was exported.
+- **Clean, not bleached.** Pencil, pale ruled lines and tints stay; what shines through from the other side
+  of the paper goes. In black and white, pictures keep their tones as small dots, as in a newspaper.
+- **Export** the whole book or the pages you select: PDF in full quality or as a small file (about 150 dpi),
+  in the original paper size, or one JPEG per page. Chinese, English and Japanese text can be searched; it is recognized on your
   computer, at about three pages a second.
-- Light on the computer: with a book of 300 pages open and nothing to do, it takes about 180 MB of memory,
-  window included, and no processor time.
-- The photos are always kept. A book is a plain folder; change a setting and the whole book is made
-  again without scanning it again. If the disk is full, photos and changes wait in memory, the window
-  says so, and they are saved as soon as there is room.
-- Projector mode with turn, zoom, freeze and pen. Without a scanner, drop photos into the window, between two pages
-  if they belong there: JPEG,
-  or whatever else the system can show, such as PNG, and HEIC on a Mac.
-- The interface speaks English, 繁體中文 and 简体中文.
+- **Putting pages in order.** Select photos by clicking or by drawing a frame around them, then remove, move or
+  recolor them together. A single page is left out of the export by the button on it. Every step can be
+  undone, and removed pages can be put back. All of it also works by keyboard alone, and with a screen reader.
+- **Checking.** See a page beside the photo it came from; enlarged, both show the same place and move together.
+- **Nothing gets lost.** The photos are never changed, and a book is a plain folder: change a setting and
+  it is made again without scanning again. If the disk is full, new photos wait in memory until there is room.
+- **Light.** With a book of 300 pages open and nothing to do it takes about 180 MB of memory, window
+  included, and no processor time.
+- **Without a scanner,** drop photos into the window: JPEG, or what else the system can show, such as PNG,
+  and HEIC on a Mac. With one, the live picture can also be projected, turned, enlarged, frozen and drawn on.
+
+The interface speaks English, 繁體中文 and 简体中文.
 
 ### Where the official app is stronger
 
@@ -98,7 +87,7 @@ use it.</sub>
 | Brightness buttons in the window | Work: confirmed in photos, from darker for glossy paper to brighter |
 | + and − on the scanner itself | Do nothing. We have not seen the scanner send anything when they are pressed. For similar models the maker describes them as zoom keys for a display on HDMI |
 | Light, wooden and colored desks | A white book on a white sheet was scanned for real; the other colors were tested with pictures put together on the computer |
-| Linux | Builds and passes all tests on Ubuntu 22.04 (ARM), including those that work the whole interface. Not yet tried with a scanner; text recognition through ONNX Runtime was only tried on macOS |
+| Linux | Builds and passes all tests on Ubuntu 24.04 (Intel and ARM). Not yet tried with a scanner; text recognition through ONNX Runtime was only tried on macOS |
 | Other CZUR models | Unknown. Those with USB ID `04fc:6333` may work; please report |
 
 ### What it cannot do yet
