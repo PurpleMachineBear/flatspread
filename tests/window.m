@@ -193,7 +193,7 @@ static void script(void) {
 	expect(@"the line between the columns can be dragged", [NSString stringWithFormat:@"Math.abs(%@ - 200 - $('split').getBoundingClientRect().left) < 12", left], @"true");
 
 	// Menus and their keys, each of which does its thing once
-	js(@"(window.count = {}, ['booksBtn', 'export', 'importBtn', 'gear'].forEach(i => $(i).addEventListener('click', () => count[i] = (count[i] || 0) + 1)), 1)");
+	js(@"(window.count = {}, ['booksBtn', 'export', 'file', 'gear'].forEach(i => $(i).addEventListener('click', () => count[i] = (count[i] || 0) + 1)), 1)");
 	command(@"n");
 	expect(@"⌘N asks for a new book", @"$('books').open + ' ' + count.booksBtn", @"true 1");
 	js(@"($('books').close(), 1)");
@@ -205,7 +205,7 @@ static void script(void) {
 	js(@"($('gear').click(), 1)");
 	command(@"o");
 	tell(answer(NSModalResponseCancel, nil), @"⌘O asks for photos", @"no panel");
-	expect(@"once", @"count.importBtn", @"1");
+	expect(@"once", @"count.file", @"1");
 	rest(.5);
 	__block BOOL sheet = NO;
 	onMain(^{ sheet = d.win.attachedSheet != nil; });

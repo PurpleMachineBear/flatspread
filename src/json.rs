@@ -2,8 +2,9 @@
 
 use std::fmt::Write;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Json {
+    #[default]
     Null,
     Bool(bool),
     Num(String),

@@ -47,12 +47,11 @@ Also good to know:
   on Linux it only knows after a searchable PDF was exported.
 - Pencil, pale ruled lines and tints stay; what shines through from the other side of the paper goes.
   In black and white, pictures and colored areas keep their tones as small dots, as in a newspaper.
-- Export the whole book, the pages you select, or some by their numbers, such as 1-20, 35: PDF in full quality or as a small file (about
-  150 dpi), or one JPEG per page. Leave out, remove or rearrange pages, or move them to another book,
-  many at a time if you like: draw a frame around them with the mouse, or press Select and click them.
+- Export the whole book or the pages you select: PDF in full quality or as a small file (about
+  150 dpi), or one JPEG per page. Leave out, remove or rearrange pages, many at a time if you like: draw a frame around them with the mouse, or press Select and click them.
   The two pages of a photo are selected together; one page alone is left out by the button on it.
   The right mouse button shows what else can be done with a page.
-- Any page, or all that are selected, can have its own colors and be turned by itself; “Original”
+- Any photo, or all that are selected, can have its own colors and be turned by itself; “Original”
   keeps the color of the paper. Pages can be worked on by keyboard alone, and what happens is
   announced to screen readers. Every step can be undone and redone, the pages it concerned are
   shown, and removed pages wait in a list
@@ -198,7 +197,7 @@ To try it without a scanner, run `build/flatspread -simulate demo` on Linux or
 
 ## Develop
 
-`cargo test --release` runs all tests, without a scanner. `node tests/ui.mjs target/release/flatspread demo`
+`cargo test --release` runs all tests, without a scanner. `JOBS=4 node tests/ui.mjs target/release/flatspread demo`
 drives the whole interface in Chrome (Node 22 or later, no packages), `node tests/window.mjs target/release/flatspread demo`
 tries it in the window of the Mac app with its menus, and `node tests/walk.mjs target/release/flatspread demo`
 wanders through it at random. That nothing gets lost or mixed up is also checked for every order of events, as far as

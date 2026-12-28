@@ -120,17 +120,17 @@ edge (`pdf::alike`).
 
 ## Files
 
-A book is a folder in the library: `book.json`, `raw` (photos, never changed), `pages` (results)
-and `removed`, whose photos `book.json` lists with the place they came from, so that they can be put
-back after a restart as well. Pages can always be made again from `raw`; when the algorithms change, `ENGINE` in
+A book is a folder in the library: `book.json`, `raw` (photos, never changed) and `pages` (results).
+Photos never move and are never deleted. Whether one is in the book, was taken out or was replaced
+says `book.json` alone, so there is one thing to save and nothing that could be half done
+(`app/library.rs`). Pages can always be made again from `raw`; when the algorithms change, `ENGINE` in
 `app/library.rs` is raised and the pages are rebuilt: the ones in view first, two photos at a time,
 each on all cores. A photo that brings the app down twice is left out the third time.
 
 Files are written under another name first and then put in place, photos before the entry in
-`book.json`, so that a crash leaves either the old state or the new one. `book.json` alone says
-where each photo belongs. Files are put there after it was saved; whatever was interrupted, or what a
-disk refused, is sorted out at the next start, or once there is room (`Library::sort_out`). What the
-disk refuses stays in memory, is said in the window, and is tried again. Removed books go to the
+`book.json`, so that a crash leaves either the old state or the new one. A photo that no book knows
+had just come, and is entered at the next start. What another program has written to a book is never
+overwritten. What the disk refuses stays in memory, is said in the window, and is tried again. Removed books go to the
 system's trash when the app ends; until then the removal can be undone. Exports run on their own and
 do not wait for the text recognition of other books. A file gets the pages as they were when its
 export began: whatever is made again or removed meanwhile stays on disk until it is done.
@@ -147,8 +147,7 @@ nothing about a page that is missing before it, which may be known only later. A
 accepted at the photo it leads to, as the same two numbers may jump again elsewhere.
 There is one order of all photos of a book, and those that were removed keep their place in it
 (`Book::rearrange`). So they come back to the right place whatever happened to the pages around
-them, and an undo only has to bring back that order. When pages move to another book, both books
-change in one step.
+them.
 
 The numbers printed on the pages say where some are missing (`app/numbers.rs`). They are those of
 the paper: they still count while a page is made again in other colors, when it was turned on its
@@ -183,14 +182,16 @@ somebody's wish (`resizing` in `ui/app.js`).
 
 ## Undo
 
-Each change of a book registers how to take it back and how to do it again. Changes and their
-undoing go one after another, each seeing what came of the last. A step leaves the list only once it
-has been undone, so nothing is lost if that fails because pages are still in work. Undo first waits
-for a photo on its way, since that is what was done last, and takes back photos of automatic capture
-as well. It works on the book that is open and never on another one. What an
-action means is settled at the click: whatever changes until its turn comes, it does not reach other
-pages. What the scanner took is read from a list that the server keeps, so that no photo is missed
-between two looks, and each knows which page it replaced.
+There are two kinds of steps (`app/steps.rs`). What somebody decides is taken back by returning to
+the book as it was before, with whatever has come since. What came, a photo, is taken back by taking
+it out again; it can still be put back. A book as it was shares all that did not change, so a
+thousand steps cost little. The server keeps them for each book until the app ends; the window only
+asks for an undo and says what came of it.
+
+Undo first waits for a photo on its way, since that is what was done last, and takes back photos of
+automatic capture as well. It works on the book that is open and never on another one. The button of
+a message takes back what that message tells, also if photos came since. What an action means is
+settled at the click: whatever changes until its turn comes, it does not reach other pages.
 
 ## Speed and memory
 

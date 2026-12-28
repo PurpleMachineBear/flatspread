@@ -26,13 +26,13 @@ jobs:
       - run: ./build.sh
       # The interface, in the browser that these machines come with. Those for ARM have none.
       - if: matrix.os != 'ubuntu-24.04-arm'
-        run: node tests/ui.mjs target/release/flatspread demo pictures
+        run: JOBS=2 node tests/ui.mjs target/release/flatspread demo pictures
       # And in the window of the Mac app, with its menus and panels
       - if: runner.os == 'macOS'
         run: node tests/window.mjs target/release/flatspread demo
       # Other ways through the interface with every upload; docs/verification.md says how to repeat one
       - if: matrix.os != 'ubuntu-24.04-arm'
-        run: node tests/walk.mjs target/release/flatspread demo 20 $((GITHUB_RUN_NUMBER * 20))
+        run: JOBS=2 node tests/walk.mjs target/release/flatspread demo 40 $((GITHUB_RUN_NUMBER * 40))
       # What a newcomer to the Mac does: fetch the models from their makers, convert them, build with them.
       - if: runner.os == 'macOS'
         run: tools/models.sh && ./build.sh && test -d build/Flatspread.app/Contents/Resources/models/rec.mlmodelc

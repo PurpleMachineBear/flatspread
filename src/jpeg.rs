@@ -27,6 +27,10 @@ extern "C" {
 const RGB: c_int = 0;
 const GRAY: c_int = 6;
 const FASTDCT: c_int = 2048;
+/// How to turn pixels into waves and back. The fast way of libjpeg-turbo for Intel processors reckons
+/// with 16 bits, which is too few for black on white in some patterns, as the dots of a printed
+/// picture: such squares have black and white in the wrong places. `every_tone_of_dots…` shows it.
+const DCT: c_int = if cfg!(target_arch = "x86_64") { 4096 } else { FASTDCT };
 const WARNING: c_int = 0;
 const MAX_PIXELS: usize = 200_000_000;
 
@@ -106,7 +110,7 @@ pub fn cut(b: &[u8]) -> bool {
     let Ok(t) = Turbo::new(tjInitDecompress) else { return false };
     let (w, h) = (w.div_ceil(8), h.div_ceil(8));
     let mut pix = vec![0u8; w * h * 3];
-    unsafe { tjDecompress2(t.0, b.as_ptr(), b.len() as c_ulong, pix.as_mut_ptr(), w as c_int, (w * 3) as c_int, h as c_int, RGB, FASTDCT) != 0 }
+    unsafe { tjDecompress2(t.0, b.as_ptr(), b.len() as c_ulong, pix.as_mut_ptr(), w as c_int, (w * 3) as c_int, h as c_int, RGB, DCT) != 0 }
 }
 
 /// Returns packed RGB at 1/denom scale (denom 1, 2, 4 or 8).
@@ -142,7 +146,7 @@ fn decode_to(b: &[u8], (w, h): (usize, usize)) -> Result<(Buf<u8>, usize, usize)
     let t = Turbo::new(tjInitDecompress)?;
     let mut pix = Buf::<u8>::new(w * h * 3);
     pix.fill(0); // a damaged file must not show an earlier picture
-    let r = unsafe { tjDecompress2(t.0, b.as_ptr(), b.len() as c_ulong, pix.as_mut_ptr(), w as c_int, (w * 3) as c_int, h as c_int, RGB, FASTDCT) };
+    let r = unsafe { tjDecompress2(t.0, b.as_ptr(), b.len() as c_ulong, pix.as_mut_ptr(), w as c_int, (w * 3) as c_int, h as c_int, RGB, DCT) };
     if r != 0 && unsafe { tjGetErrorCode(t.0) } != WARNING {
         return Err(t.error());
     }
@@ -229,7 +233,7 @@ fn decode_band(b: &[u8], dst: &mut [u8], w: usize, y: usize, h: usize) -> bool {
     assert_eq!(dst.len(), w * h * 3);
     let r = Region { x: 0, y: y as c_int, w: w as c_int, h: h as c_int };
     unsafe {
-        tj3Set(t.0, P_FASTDCT, 1);
+        tj3Set(t.0, P_FASTDCT, (DCT == FASTDCT) as c_int);
         tj3DecompressHeader(t.0, b.as_ptr(), b.len()) == 0
             && tj3Get(t.0, P_PROGRESSIVE) != 1
             && tj3SetCroppingRegion(t.0, r) == 0
@@ -315,7 +319,7 @@ fn one(pix: &[u8], w: usize, h: usize, channels: usize, quality: i32) -> Result<
     let t = Turbo::new(tjInitCompress)?;
     let (pf, ss) = if channels == 1 { (GRAY, 3) } else { (RGB, 2) }; // 4:2:0
     let (mut out, mut n) = (ptr::null_mut(), 0);
-    let r = unsafe { tjCompress2(t.0, pix.as_ptr(), w as c_int, (w * channels) as c_int, h as c_int, pf, &mut out, &mut n, ss, quality, FASTDCT) };
+    let r = unsafe { tjCompress2(t.0, pix.as_ptr(), w as c_int, (w * channels) as c_int, h as c_int, pf, &mut out, &mut n, ss, quality, DCT) };
     let o = if out.is_null() { return Err(t.error()) } else { Out(out, n as usize) };
     if r != 0 {
         return Err(t.error());

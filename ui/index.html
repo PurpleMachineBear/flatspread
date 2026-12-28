@@ -27,7 +27,6 @@
   <span id="busy" class="grow dim"></span>
   <span id="undoBox" class="row" hidden><button id="undoBtn" class="icon" aria-label="Undo"><svg><use href="#i-back"/></svg></button><button id="redoBtn" class="icon" aria-label="Redo"><svg><use href="#i-forth"/></svg></button></span>
   <button id="project" hidden>Projector</button>
-  <button id="importBtn">Import photos</button>
   <input id="file" type="file" accept="image/*" multiple hidden>
   <button id="gear" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" class="icon"><svg><use href="#i-gear"/></svg></button>
   <button id="connect">Connect scanner</button>
@@ -39,21 +38,17 @@
   <section id="scan" aria-label="Scan" tabindex="-1" hidden>
     <div id="view">
       <img id="preview" alt="Live picture from the scanner" draggable="false" hidden>
-      <div id="viewMsg"><p id="viewText"></p><p id="viewMore" class="small"></p><button id="viewGo" class="primary" hidden></button></div>
+      <div id="viewMsg"><p id="viewText"></p><p id="viewMore" class="small"></p><div class="row"><button id="viewGo" class="primary" hidden></button><button id="viewShut" hidden>Close</button></div></div>
       <div id="shot" aria-hidden="true" hidden></div>
     </div>
     <div class="row" id="controls">
       <button id="shoot" class="primary" disabled><span id="shootName">Capture</span><kbd>Space</kbd></button>
       <label class="switch"><input type="checkbox" role="switch" id="auto"><i></i><span>Capture on page turn</span></label>
       <span class="grow"></span>
-      <strong id="total"></strong>
+      <span class="row" id="more"><span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><span id="light">0</span><button id="lit" class="icon" aria-label="Brighter">+</button></span>
     </div>
-    <div id="armed" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="another">Insert another</button><button id="disarm">Cancel</button></div>
+    <div id="armed" hidden><span id="armedPics"></span><span id="armedMsg"></span><button id="disarm">Cancel</button></div>
     <div class="row" id="target"><span id="targetMsg"></span><button id="freshBook">Start a new book</button></div>
-    <div class="row" id="more">
-      <span class="dim">Brightness</span><button id="dim" class="icon" aria-label="Darker">−</button><span id="light">0</span><button id="lit" class="icon" aria-label="Brighter">+</button>
-      <span class="grow"></span><button id="unplug">Disconnect</button>
-    </div>
   </section>
   <div id="split" class="edge" role="separator" aria-orientation="vertical" aria-label="Width of the live picture" tabindex="0"></div>
   <section id="pages" aria-label="Pages">
@@ -61,9 +56,8 @@
       <button id="optsBtn" aria-haspopup="dialog" aria-expanded="false"><span id="optsNow"><span>Book settings</span><span id="optsSum" class="dim"></span></span><svg><use href="#i-down"/></svg></button>
       <span class="grow"></span>
       <button id="pick" aria-pressed="false">Select</button>
-      <label id="sizeBox" class="row"><span class="dim">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
     </div>
-    <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><p id="lastNote" class="flag"></p><button id="lastPages" aria-label="Look at the last capture"></button><div id="fold" class="edge" role="separator" aria-orientation="horizontal" aria-label="Height of the last capture" tabindex="0"></div></div>
+    <div id="last" hidden><div class="row"><h2 id="lastName"></h2><span class="grow"></span><button id="lastRe">Retake<kbd>R</kbd></button></div><button id="lastPages" aria-label="Look at the last capture"></button><div id="fold" class="edge" role="separator" aria-orientation="horizontal" aria-label="Height of the last capture" tabindex="0"></div></div>
     <div id="warn" hidden><svg><use href="#i-warn"/></svg><span id="warnMsg"></span><button id="warnGo">Check pages</button></div>
     <div id="refused" hidden><svg><use href="#i-warn"/></svg><span id="refusedMsg"></span><button id="refusedGo">Show files</button></div>
     <div id="scroll">
@@ -73,7 +67,7 @@
     </div>
     <button id="pill" hidden></button>
     <div id="picked" role="toolbar" aria-label="Selected pages" hidden>
-      <strong id="pickedN"></strong><button id="pAll">Select all</button>
+      <strong id="pickedN"></strong>
       <button id="pExport" class="primary">Export</button><button id="pLook" aria-haspopup="dialog" aria-expanded="false">Colors, rotation<svg><use href="#i-down"/></svg></button><button id="pHide">Leave out</button><button id="pShow" hidden>Include</button><button id="pFine" hidden>Pages are fine</button><button id="pMove">Move…</button><button id="pDel">Remove</button>
       <button id="pNone" class="icon" aria-label="Clear selection"><svg><use href="#i-close"/></svg></button>
       <span id="pNote" class="small dim"></span>
@@ -86,16 +80,17 @@
   <h3>Colors</h3>
   <div class="seg" data-key="color" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original colors</button></div>
   <p class="small dim">Original colors keeps the tone of the paper. The others make it white.</p>
-  <h3>Pages per photo</h3>
-  <div class="seg" data-key="pages" role="group" aria-label="Pages per photo"><button data-v="auto">Auto</button><button data-v="double">Two pages</button><button data-v="single">One page</button></div>
-  <h3>Corrections</h3>
-  <label class="check"><input type="checkbox" data-opt="flatten"><span>Flatten curved pages</span></label>
-  <label class="check"><input type="checkbox" data-opt="fingers"><span>Remove fingers and finger cots</span></label>
-  <label class="check"><input type="checkbox" data-opt="edges"><span>Clean the page edges</span></label>
-  <label class="check"><input type="checkbox" data-opt="specks"><span>Remove specks of dust</span></label>
-  <h3>Book</h3>
   <label class="check"><input type="checkbox" data-opt="swapLR"><span>Read right to left (right page first)</span></label>
-  <div class="row"><span class="grow">Camera direction</span><span id="rotNow" class="dim"></span><button id="rot">Rotate 90°</button></div>
+  <details id="optsMore"><summary>More</summary>
+    <h3>Pages per photo</h3>
+    <div class="seg" data-key="pages" role="group" aria-label="Pages per photo"><button data-v="auto">Auto</button><button data-v="double">Two pages</button><button data-v="single">One page</button></div>
+    <h3>Corrections</h3>
+    <label class="check"><input type="checkbox" data-opt="flatten"><span>Flatten curved pages</span></label>
+    <label class="check"><input type="checkbox" data-opt="fingers"><span>Remove fingers and finger cots</span></label>
+    <label class="check"><input type="checkbox" data-opt="edges"><span>Clean the page edges</span></label>
+    <label class="check"><input type="checkbox" data-opt="specks"><span>Remove specks of dust</span></label>
+    <div class="row"><span class="grow">Camera direction</span><span id="rotNow" class="dim"></span><button id="rot">Rotate 90°</button></div>
+  </details>
 </div>
 <div id="looks" class="pop" role="dialog" aria-label="Colors, rotation" hidden>
   <h3>Colors</h3>
@@ -104,6 +99,9 @@
 </div>
 <div id="menu" class="pop" role="menu" hidden></div>
 <div id="prefs" class="pop" role="dialog" aria-label="Settings" hidden>
+  <button id="importBtn">Import photos</button>
+  <button id="unplug" hidden>Disconnect the scanner</button>
+  <label id="sizeBox" class="row"><span class="grow">Thumbnail size</span><input type="range" id="size" min="60" max="400" step="10" aria-label="Thumbnail size"></label>
   <label class="row"><span class="grow">Language</span><select id="lang"></select></label>
   <label class="switch"><input type="checkbox" role="switch" id="sound"><i></i><span>Sounds while scanning</span></label>
   <details><summary>Keyboard shortcuts</summary><div id="keyList"></div></details>
@@ -125,12 +123,9 @@
 </dialog>
 <dialog id="mover" aria-labelledby="moverName">
   <div class="row"><h2 id="moverName" class="grow">Move pages</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
-  <form id="moveHere" class="row" novalidate><label class="row grow"><span>Within this book, after page</span><input id="moveAfter" type="number" min="0" inputmode="numeric" aria-describedby="moveNote"></label><button id="moveGo" class="primary">Move</button></form>
+  <form id="moveHere" class="row" novalidate><label class="row grow"><span>After page</span><input id="moveAfter" type="number" min="0" inputmode="numeric" aria-describedby="moveNote"></label><button id="moveGo" class="primary">Move</button></form>
   <p id="moveNote" class="small" hidden></p>
   <button id="moveFirst">Move to the front of the book</button>
-  <h3>To another book</h3>
-  <form id="moveNew"><input id="moveTitle" placeholder="Title of the new book" aria-label="Title of the new book" autocomplete="off"><button>Move to a new book</button></form>
-  <ul id="moveList"></ul>
 </dialog>
 <dialog id="exporter" aria-labelledby="exportName">
   <div class="row"><h2 id="exportName" class="grow">Export</h2><button class="icon shut" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
@@ -138,7 +133,6 @@
     <fieldset id="exWhich"><legend>Pages</legend>
       <label class="check"><input type="radio" name="which" value="all"><span id="exAll"></span></label>
       <label class="check"><input type="radio" name="which" value="picked"><span id="exPicked"></span></label>
-      <label class="check"><input type="radio" name="which" value="some"><span id="exSomeName">Pages by number</span><input id="exSome" inputmode="numeric" placeholder="1-20, 35" aria-labelledby="exSomeName" autocomplete="off" spellcheck="false"></label>
     </fieldset>
     <fieldset><legend>File</legend>
       <label class="check"><input type="radio" name="file" value="full" checked><span>PDF, full quality</span></label>
@@ -160,21 +154,19 @@
 
 <dialog id="viewer" aria-labelledby="vPos">
   <div class="bar">
-    <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><button id="vPos" title="Go to a page…"></button><input id="vTo" inputmode="numeric" aria-label="Go to a page…" autocomplete="off" hidden><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
+    <button id="vPrev" class="icon" aria-label="Previous pages"><svg><use href="#i-left"/></svg></button><h2 id="vPos"></h2><button id="vNext" class="icon" aria-label="Next pages"><svg><use href="#i-right"/></svg></button>
     <span id="vState" class="flag"></span>
     <span id="vHold" class="grow dim small"></span>
     <button id="vFlag" hidden><span>Next page to check</span><span id="vFlagN"></span><kbd>N</kbd></button>
     <button id="vCompare" aria-pressed="false">Compare with photo<kbd>C</kbd></button>
-    <span id="vZoom" class="row"><button id="vOut" class="icon" aria-label="Smaller">−</button><button id="vFit" aria-label="Fit to window">Fit</button><button id="vIn" class="icon" aria-label="Larger">+</button></span>
     <button id="vClose">Close<kbd>Esc</kbd></button>
   </div>
   <div id="vWrap" tabindex="0" role="group" aria-label="Pages"><div id="vMove"></div></div>
   <div id="vCaps"></div>
   <div class="bar" id="vBoth">
-    <span id="vFor" class="row"><span id="vForName" class="dim">Apply to:</span><span class="seg" id="vScope" role="group" aria-labelledby="vForName"><button data-v="">Both pages</button><button></button><button></button></span></span>
-    <div class="seg" id="vColor" role="group" aria-label="Colors"><button data-v="color">Color</button><button data-v="gray">Gray</button><button data-v="bw">B/W</button><button data-v="photo">Original colors</button></div>
-    <button id="vRot">Rotate 90°</button><button id="vOwn">Use book settings</button>
-    <div class="end"><button id="vUp">Move earlier</button><button id="vDown">Move later</button><button id="vIns">Insert pages before</button><button id="vRe">Retake<kbd>R</kbd></button><button id="vDel">Remove</button></div>
+    <button id="vRe">Retake<kbd>R</kbd></button><button id="vIns" class="primary" hidden>Insert pages before</button>
+    <button id="vLook" aria-haspopup="dialog" aria-expanded="false">Colors, rotation<svg><use href="#i-down"/></svg></button>
+    <button id="vDel">Remove</button><button id="vMore" class="icon" aria-label="More" aria-haspopup="menu"><svg><use href="#i-more"/></svg></button>
   </div>
 </dialog>
 

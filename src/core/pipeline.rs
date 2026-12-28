@@ -34,19 +34,11 @@ pub struct Options {
     pub turn: i64,    // the same, applied to the finished pages
     pub quality: i64,
     pub trim: f64, // fraction removed from each side
-    pub each: [Own; 2], // what the left and the right page of a pair have for themselves
-}
-
-/// The look of one page, where it differs from that of the pair.
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub struct Own {
-    pub color: Option<ColorMode>,
-    pub turn: i64, // on top of that of the pair
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { pages: PageMode::Auto, color: ColorMode::Clean, flatten: true, fingers: true, edges: true, specks: true, swap_lr: false, rotate: 0, turn: 0, quality: 86, trim: 0.008, each: Default::default() }
+        Options { pages: PageMode::Auto, color: ColorMode::Clean, flatten: true, fingers: true, edges: true, specks: true, swap_lr: false, rotate: 0, turn: 0, quality: 86, trim: 0.008 }
     }
 }
 
@@ -57,19 +49,9 @@ impl Options {
             self.quality = 86;
         }
         self.trim = if self.trim.is_nan() { 0.0 } else { clamp(self.trim, 0.0, 0.1) };
-        let quarters = |v: &mut i64| *v = (*v / 90 % 4 * 90).rem_euclid(360);
-        [&mut self.rotate, &mut self.turn].into_iter().for_each(quarters);
-        self.each.iter_mut().for_each(|e| quarters(&mut e.turn));
-    }
-
-    /// The settings that hold for one page.
-    pub fn of(&self, side: Side) -> Options {
-        let mut o = self.clone();
-        if side != Side::Single {
-            let own = self.each[(side == Side::Right) as usize];
-            (o.color, o.turn) = (own.color.unwrap_or(o.color), (o.turn + own.turn) % 360);
+        for v in [&mut self.rotate, &mut self.turn] {
+            *v = (*v / 90 % 4 * 90).rem_euclid(360);
         }
-        o
     }
 }
 
@@ -117,7 +99,6 @@ pub fn process(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[S
     let head = o.rotate == 180;
     if head {
         (o.rotate, o.turn) = (0, (o.turn + 180) % 360);
-        o.each.swap(0, 1);
     }
     let mut tm = Timing::default();
     let t0 = Instant::now();
@@ -136,7 +117,7 @@ pub fn process(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[S
         }
     }
     let t = Instant::now();
-    let mut pages = par::map(made.len(), |i| made[i].save(&o.of(made[i].page.side))).into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut pages = par::map(made.len(), |i| made[i].save(&o)).into_iter().collect::<Result<Vec<_>, _>>()?;
     if head {
         pages.reverse();
         pages.iter_mut().for_each(|p| p.side = p.side.other());
@@ -178,7 +159,7 @@ fn open(jpg: &[u8], laser: Option<&[u8]>, calib: Option<&[u8]>, near: &[Shape], 
 /// The pages of a picture in memory.
 #[cfg(test)]
 pub fn process_img(src: &Img, o: &Options) -> Result<Vec<Page>, String> {
-    make(src, None, None, &[], &[], o, &mut Timing::default())?.into_iter().map(|m| m.save(&o.of(m.page.side))).collect()
+    make(src, None, None, &[], &[], o, &mut Timing::default())?.into_iter().map(|m| m.save(o)).collect()
 }
 
 fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], near: &[Shape], o: &Options, tm: &mut Timing) -> Result<Vec<Made>, String> {
@@ -233,7 +214,7 @@ fn make(src: &Img, rel: Option<&Relief>, blur: Option<&Motion>, glare: &[Pt], ne
         let smeared = blur.map_or(0, |b| b.on(sheet));
         let l = laid[i].lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
         let lost = soft(src, sheet, &l.low);
-        let mut m = finish(l, (src.w, src.h), white, (smeared >= 6 || lost, lost), glare, (&hands, wide), &o.of(sheet.side));
+        let mut m = finish(l, (src.w, src.h), white, (smeared >= 6 || lost, lost), glare, (&hands, wide), o);
         m.page.shape = shape.clone();
         m.page.cut = cut(src, sheet);
         m.look();

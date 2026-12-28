@@ -1,13 +1,15 @@
 //! The local app: books on disk, the scanner, and a loopback-only HTTP API with its interface.
 
+pub mod aim;
 pub mod api;
-pub mod book;
+mod book;
 pub mod http;
 pub mod library;
 pub mod numbers;
 pub mod reader;
 pub mod scanner;
 pub mod settings;
+pub mod steps;
 #[cfg(test)]
 mod proofs;
 #[cfg(test)]

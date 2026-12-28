@@ -309,12 +309,10 @@ fn all_settings_work_together() {
             fingers: r.below(2) > 0,
             edges: r.below(2) > 0,
             specks: r.below(2) > 0,
-            each: [0, 1].map(|_| Own { color: [None, Some(ColorMode::Bw), Some(ColorMode::Clean)][r.below(3)], turn: [0, 0, 90, 270][r.below(4)] }),
             ..Options::default()
         };
         let p = process(&photo, Some(&laser), None, &[], &|_| None, &o).unwrap_or_else(|e| panic!("{o:?}: {e}")).0;
         for p in &p {
-            let o = o.of(p.side);
             let (pix, w, h) = jpeg::decode(&p.jpeg, 1).unwrap();
             assert_eq!((w, h), (p.w, p.h), "{o:?}");
             assert_eq!(p.bits.is_some(), o.color == ColorMode::Bw, "{o:?}");
@@ -336,6 +334,30 @@ fn all_settings_work_together() {
     }
 }
 
+/// The dots of black and white pictures are as wide as the squares that JPEG works on, so where one
+/// of them is off by a little, all of them are. Whatever tone, wherever the dots begin, and for all
+/// stripes that cross each other in such a square, the picture on the screen has to be far from
+/// showing something else than the PDF.
+#[test]
+fn every_tone_of_dots_survives_the_picture() {
+    let check = |what: &dyn std::fmt::Display, g: &[u8], w: usize| {
+        for q in [80, 95] {
+            let (pix, ..) = jpeg::decode(&jpeg::encode(g, w, g.len() / w, 1, q).unwrap(), 1).unwrap();
+            let far = g.iter().zip(pix.chunks_exact(3)).map(|(g, p)| p[0].abs_diff(*g)).max().unwrap();
+            assert!(far < 64, "{what}, quality {q}: off by {far}");
+        }
+    };
+    for tone in 41..225u8 {
+        let all = crate::core::clean::threshold(&vec![tone; 80 * 80], 80, 80, Some((&[1.0], 1, 1)));
+        for shift in 0..64 {
+            check(&format!("tone {tone}, shifted by {shift}"), &(0..64 * 64).map(|i| all[(i / 64 + shift / 8) * 80 + i % 64 + shift % 8]).collect::<Vec<_>>(), 64);
+        }
+    }
+    let bit = |stripes: usize, k: usize| stripes << 1 >> k & 1;
+    let w = 128 * 8;
+    check(&"stripes", &(0..w * w).map(|i| (i % w, i / w)).map(|(x, y)| if bit(x / 8, x % 8) == bit(y / 8, y % 8) { 0 } else { 255 }).collect::<Vec<_>>(), w);
+}
+
 /// What is on a page can be found again in the photo, however either was turned.
 #[test]
 fn a_page_knows_its_place_in_the_photo() {
@@ -343,8 +365,8 @@ fn a_page_knows_its_place_in_the_photo() {
     s.print(1, (0.6, 0.2, 0.8, 0.5), BLACK);
     let src = s.shoot(false);
     let photo = jpeg::encode(&src.pix, src.w, src.h, 3, 92).unwrap();
-    for (rotate, turn, own) in [(0, 0, 0), (0, 90, 0), (0, 90, 90), (0, 0, 270), (180, 0, 90), (90, 0, 0), (270, 180, 0)] {
-        let o = Options { rotate, turn, each: [Own { color: None, turn: own }; 2], pages: PageMode::Double, ..Options::default() };
+    for (rotate, turn) in [(0, 0), (0, 90), (0, 180), (0, 270), (180, 90), (90, 0), (270, 180)] {
+        let o = Options { rotate, turn, pages: PageMode::Double, ..Options::default() };
         let mut dark = 0;
         for p in process(&photo, None, None, &[], &|_| None, &o).unwrap().0 {
             let m = picture(&p);
@@ -359,11 +381,11 @@ fn a_page_knows_its_place_in_the_photo() {
                 if around(m.w.min(m.h) as isize / 25) {
                     dark += 1;
                     let v = src.at((at.x * src.w as f64) as usize, (at.y * src.h as f64) as usize)[1];
-                    assert!(v < 90, "rotate {rotate}, turn {turn}, own {own}: {v} at {at:?}");
+                    assert!(v < 90, "rotate {rotate}, turn {turn}: {v} at {at:?}");
                 }
             }
         }
-        assert!(dark > 5, "rotate {rotate}, turn {turn}, own {own}: the block was found {dark} times");
+        assert!(dark > 5, "rotate {rotate}, turn {turn}: the block was found {dark} times");
     }
 }
 

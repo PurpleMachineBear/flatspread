@@ -1,6 +1,5 @@
 //! Has finished pages read in the background, and keeps the text next to them.
 
-use super::book::Status;
 use super::library::Library;
 use crate::sys::{self, lock};
 use crate::text;
@@ -182,10 +181,9 @@ impl Reader {
                 Some(a) => {
                     if text::read(a.as_bytes()).is_none() {
                         lock(&self.state).failed.insert(p.clone());
-                    } else if sys::write_atomic(&file(l, &p), a.as_bytes()).is_err() {
-                        // No room: it is read when somebody needs it, or at the next start.
-                    } else if !current(l, &p) {
-                        let _ = std::fs::remove_file(file(l, &p)); // replaced meanwhile
+                    } else {
+                        // Without room it is read when somebody needs it, or at the next start.
+                        let _ = sys::write_atomic(&file(l, &p), a.as_bytes());
                     }
                     true
                 }
@@ -217,10 +215,6 @@ impl Reader {
 
 pub fn file(l: &Library, p: &Leaf) -> PathBuf {
     l.page_path(&p.book, &p.shot, p.rev, p.page, EXT)
-}
-
-fn current(l: &Library, p: &Leaf) -> bool {
-    l.held(&p.book) || l.snapshot(&p.book).is_ok_and(|b| b.shots.iter().any(|s| s.id == p.shot && s.made == p.rev && s.status == Status::Done))
 }
 
 struct Helper {

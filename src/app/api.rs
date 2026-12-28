@@ -1,13 +1,13 @@
 //! The addresses the interface uses, and who may use them.
 
-use super::book::{acceptable, read_options, write_options, Looks, Place};
+use super::book::{acceptable, read_options, Looks, Place};
 use super::http::{self, Body, Handler, Request, Response};
-use super::library::{is_id, Library, Marks, Wanted};
+use super::library::{is_id, Library, Wanted};
 use super::reader::Setup;
 use super::scanner::{Link, Opener, Scanner};
 use super::settings::Settings;
+use super::steps::Word;
 use super::{msg, Changes, Fail};
-use crate::core::Options;
 use crate::jpeg;
 use crate::json::{obj, Fields, Json};
 use crate::lang;
@@ -141,7 +141,10 @@ impl App {
     fn api(&self, r: &Request, path: &[&str]) -> Result<Json, Fail> {
         let ok = || obj([("ok", true.into())]);
         let fields = || Json::parse(&r.body).map(Fields::new).ok_or_else(|| Fail::bad("invalid request"));
-        let whole = |f: Fields| f.done().map(|_| ()).ok_or_else(|| Fail::bad("invalid request"));
+        let whole = |f: Fields| f.done().map(|_| ()).ok_or_else(wrong);
+        // What the interface calls a step, and the pages it is about; both come back with an undo.
+        let word = |f: &mut Fields| Ok::<_, Fail>(Word { say: f.take("say").unwrap_or(Json::Null), at: names(f.arr("at"))? });
+        let step = |n: u64| obj([("step", (n as i64).into())]);
         match (r.method.as_str(), path) {
             ("GET", ["state"]) => Ok(self.state(r.query("book"), r.query("since").parse().ok())),
             ("POST", ["settings"]) => {
@@ -157,13 +160,13 @@ impl App {
             }
             ("POST", ["books", b, "title"]) => {
                 let mut f = fields()?;
-                let title = f.str("title");
+                let (title, word) = (f.str("title"), word(&mut f)?);
                 whole(f)?;
-                self.lib.rename(b, &title).map(|_| ok())
+                self.lib.rename(b, &title, word).map(step)
             }
             ("POST", ["books", b, "options"]) => {
                 let mut f = fields()?;
-                let (all, own) = (f.take("options"), f.arr("own"));
+                let (all, own, word) = (f.take("options"), f.arr("own"), word(&mut f)?);
                 whole(f)?;
                 let read = |o: Json| read_options(o).map(|o| o.0).ok_or_else(wrong);
                 let own = own.into_iter().map(|j| {
@@ -173,61 +176,43 @@ impl App {
                     Ok((shot, o.map(read).transpose()?))
                 });
                 let own = own.collect::<Result<_, Fail>>()?;
-                let was = self.lib.dress(b, Looks { all: all.map(read).transpose()?, own })?;
-                // It can be sent back as it is.
-                let look = |o: Option<Options>| ("options", o.map_or(Json::Null, |o| write_options(&o, &Vec::new())));
-                let own = was.own.into_iter().map(|(shot, o)| obj([("shot", shot.into()), look(o)])).collect();
-                Ok(obj([("was", obj([look(was.all), ("own", Json::Arr(own))]))]))
+                self.lib.dress(b, Looks { all: all.map(read).transpose()?, own }, word).map(step)
             }
             ("POST", ["books", b, "import"]) => {
-                let at = match (r.query("before"), r.query("replace")) {
-                    ("", "") => Place::End,
-                    ("", id) => Place::Of(id),
-                    (id, _) => Place::Before(id),
+                let at = match r.query("before") {
+                    "" => Place::End,
+                    id => Place::Before(id),
                 };
-                let new = self.lib.add_named(r.query("name"), b, &r.body, at, false, Duration::ZERO)?;
-                Ok(obj([("id", new.id.into()), ("was", new.was.unwrap_or_default().into())]))
+                let new = self.lib.add_named(r.query("name"), b, &r.body, at, false, Duration::ZERO, r.query("with").parse().unwrap_or(0))?;
+                Ok(obj([("id", new.id.into()), ("step", (new.step as i64).into())]))
             }
             ("POST", ["books", b, what @ ("remove" | "restore" | "order")]) => {
                 let mut f = fields()?;
-                let shots = names(f.arr("shots"))?;
-                let undone = *what == "remove" && f.bool("undone");
+                let (shots, word) = (names(f.arr("shots"))?, word(&mut f)?);
                 whole(f)?;
                 match *what {
-                    "remove" => return Ok(obj([("shots", list(self.lib.remove(b, &shots, undone)?))])),
-                    "restore" => self.lib.restore(b, &shots)?,
-                    _ => self.lib.arrange(b, &shots)?,
-                }
-                Ok(ok())
+                    "remove" => self.lib.remove(b, &shots, word),
+                    "restore" => self.lib.restore(b, &shots, word),
+                    _ => self.lib.arrange(b, &shots, word),
+                }.map(step)
             }
-            ("POST", ["books", b, "transfer"]) => {
+            ("POST", ["books", b, what @ ("undo" | "redo")]) => {
                 let mut f = fields()?;
-                let (shots, to, title, order) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), names(f.arr("order"))?);
+                let n = f.has("step").then(|| f.int("step") as u64);
                 whole(f)?;
-                let m = self.lib.transfer(b, &shots, &to, &title, &order)?;
-                Ok(obj([("id", m.to.into()), ("shots", list(m.shots)), ("pages", m.pages.into()), ("order", list(m.order))]))
+                self.lib.turn(b, *what == "undo", n)
             }
             ("POST", ["books", b, "mark"]) => {
                 let mut f = fields()?;
-                let (pages, hidden, fine, was) = (f.arr("pages"), f.bool("hidden"), f.arr("fine"), f.arr("was"));
+                let (pages, hidden, fine, word) = (f.arr("pages"), f.bool("hidden"), f.arr("fine"), word(&mut f)?);
                 whole(f)?;
-                if !was.is_empty() {
-                    let read = |j: Json| {
-                        let mut f = Fields::new(j);
-                        let m = Marks { shot: f.str("shot"), out: sides(f.arr("out"))?, fine: names(f.arr("fine"))? };
-                        whole(f)?;
-                        if m.fine.iter().all(|w| acceptable(w)) { Ok(m) } else { Err(wrong()) }
-                    };
-                    return self.lib.unmark(b, was.into_iter().map(read).collect::<Result<_, _>>()?).map(|_| ok());
-                }
                 // Named by where they lie in the photo, "capture/L", which holds whatever pages are
                 // found in it by now.
                 let of = |v: Vec<Json>, fits: fn(&str) -> bool| {
                     let two = |s: String| s.split_once('/').filter(|p| fits(p.1)).map(|(s, p)| (s.to_string(), p.to_string()));
                     names(v)?.into_iter().map(|s| two(s).ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()
                 };
-                let was = self.lib.mark(b, &of(pages, is_side)?, hidden, &of(fine, acceptable)?)?;
-                Ok(obj([("was", Json::Arr(was.into_iter().map(|m| obj([("shot", m.shot.into()), ("out", list(m.out)), ("fine", list(m.fine))])).collect()))]))
+                self.lib.mark(b, &of(pages, is_side)?, hidden, &of(fine, acceptable)?, word).map(step)
             }
             ("POST", ["books", b, "folder"]) => {
                 self.lib.snapshot(b)?;
@@ -294,12 +279,21 @@ impl App {
             }
             ("POST", ["scanner", what]) => {
                 let mut f = fields()?;
-                let (book, replace, before, auto, light) = (f.str("book"), f.str("replace"), f.str("before"), f.bool("auto"), f.int("light"));
+                let (book, replace, before, on, light) = (f.str("book"), f.str("replace"), f.str("before"), f.bool("on"), f.int("light"));
                 whole(f)?;
                 match *what {
                     "connect" => self.scan.connect(),
                     "disconnect" => self.scan.disconnect(),
-                    "target" => self.scan.target(&book, auto, &replace, &before), // for buttons and automatic captures
+                    "target" => self.scan.aim(|a| {
+                        a.open(&book);
+                        a.place(&replace, &before);
+                    }),
+                    "open" => self.scan.aim(|a| a.open(&book)),
+                    "auto" => self.scan.aim(|a| {
+                        a.open(&book);
+                        a.switch(on);
+                    }),
+                    "pause" => self.scan.aim(|a| a.paused = on),
                     "light" => self.scan.light(light),
                     "shoot" => {
                         if lock(&self.scan.state).link != Link::On {
@@ -326,9 +320,9 @@ impl App {
                 Link::Connecting => "connecting",
                 Link::On => "on",
             };
-            let scanner = obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into()), ("dropped", s.dropped.into()), ("taken", (s.count as i64).into())]);
+            let scanner = obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.aim.auto.into()), ("held", s.aim.held.into()), ("light", s.light.into()), ("book", s.aim.book.as_str().into()), ("retake", s.aim.retake.as_str().into()), ("before", s.aim.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into()), ("dropped", s.dropped.into()), ("taken", (s.count as i64).into())]);
             let new = s.taken.iter().filter(|t| since.is_some_and(|n| t.n > n));
-            let taken: Vec<Json> = new.map(|t| obj([("n", (t.n as i64).into()), ("book", t.book.as_str().into()), ("shot", t.shot.as_str().into()), ("was", t.was.as_str().into()), ("before", t.before.as_str().into()), ("auto", t.auto.into()), ("lost", t.lost.into())])).collect();
+            let taken: Vec<Json> = new.map(|t| obj([("n", (t.n as i64).into()), ("book", t.book.as_str().into()), ("shot", t.shot.as_str().into()), ("was", t.was.as_str().into()), ("before", t.before.as_str().into()), ("step", (t.step as i64).into()), ("auto", t.auto.into()), ("lost", t.lost.into())])).collect();
             (scanner, taken)
         };
         let books = self.lib.list().into_iter().map(|b| {
@@ -344,7 +338,7 @@ impl App {
             v.push(("gaps".into(), Json::Arr(gaps.collect())));
             v.push(("printed".into(), Json::Obj(n.printed.into_iter().map(|(page, n)| (page, n.into())).collect())));
             v.push(("reading".into(), n.reading.into()));
-            v.push(("order".into(), list(b.order())));
+            v.push(("steps".into(), self.lib.steps(book)));
             v.push(("book".into(), b.write()));
         }
         // A window that was opened anew while an export ran hears by the count that it is done.
@@ -398,7 +392,7 @@ impl App {
             },
             ["page", b, s, rev, n, "map"] if is_id(b) && is_id(s) => {
                 let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };
-                self.lib.map(b, s, rev, n).map(|m| Response::new(200, "application/json", m)).unwrap_or_else(missing)
+                fs::read(self.lib.page_path(b, s, rev, n, ".map")).ok().map(|m| Response::new(200, "application/json", m)).unwrap_or_else(missing)
             }
             ["page", b, s, rev, n, size] if is_id(b) && is_id(s) => {
                 let (Ok(rev), Ok(n)) = (rev.parse::<i64>(), n.parse::<usize>()) else { return missing() };
@@ -408,11 +402,11 @@ impl App {
             }
             // What a browser makes of half a file is up to it, and some show nothing at all.
             ["raw", b, s] if is_id(b) && is_id(s) => {
-                let file = self.lib.raw_path(b, s);
+                let file = self.lib.photo_path(b, s, ".jpg");
                 if self.lib.torn(b, s) { smaller(&file, 1) } else { image(&file) }.unwrap_or_else(missing)
             }
-            ["removed", b, s, "full"] if is_id(b) && is_id(s) => smaller(&self.lib.dir(b).join("removed").join(format!("{s}.jpg")), 2).unwrap_or_else(missing),
-            ["removed", b, s] if is_id(b) && is_id(s) => smaller(&self.lib.dir(b).join("removed").join(format!("{s}.jpg")), 8).unwrap_or_else(missing),
+            ["removed", b, s, "full"] if is_id(b) && is_id(s) => smaller(&self.lib.photo_path(b, s, ".jpg"), 2).unwrap_or_else(missing),
+            ["removed", b, s] if is_id(b) && is_id(s) => smaller(&self.lib.photo_path(b, s, ".jpg"), 8).unwrap_or_else(missing),
             [""] => {
                 let head = format!("<html lang=\"{}\"{}>", lang::now(), self.settings.attributes());
                 Response::new(200, "text/html; charset=utf-8", PAGE.replacen("<html lang=\"en\">", &head, 1)).with("Cache-Control", "no-cache")
@@ -425,7 +419,7 @@ impl App {
 }
 
 fn names(v: Vec<Json>) -> Result<Vec<String>, Fail> {
-    v.into_iter().map(|j| if let Json::Str(s) = j { Some(s) } else { None }).collect::<Option<_>>().ok_or_else(|| Fail::bad("invalid request"))
+    v.into_iter().map(|j| if let Json::Str(s) = j { Some(s) } else { None }).collect::<Option<_>>().ok_or_else(wrong)
 }
 
 fn wrong() -> Fail {
@@ -436,9 +430,6 @@ fn list(v: Vec<String>) -> Json {
 }
 fn is_side(s: &str) -> bool {
     matches!(s, "L" | "R" | "S")
-}
-fn sides(v: Vec<Json>) -> Result<Vec<String>, Fail> {
-    names(v).and_then(|v| if v.iter().all(|s| is_side(s)) { Ok(v) } else { Err(wrong()) })
 }
 
 /// Pages, written as "capture/number".
@@ -459,6 +450,14 @@ fn smaller(p: &Path, k: usize) -> Option<Response> {
     Some(Response { code: 200, headers: vec![("Content-Type", "image/jpeg".into())], body: Body::Bytes(jpeg::encode(&pix, w, h, 3, 85).ok()?) })
 }
 
+impl App {
+    /// Every port of an address gets the same cookies. So that two of this app do not take each
+    /// other's, they have the port in their names.
+    fn cookie(&self) -> String {
+        format!("flatspread{}", self.host.rsplit(':').next().unwrap_or_default())
+    }
+}
+
 impl Handler for App {
     /// Blocks DNS rebinding, cross-site requests and callers without the token.
     fn admit(&self, r: &Request) -> Result<usize, Response> {
@@ -467,13 +466,13 @@ impl Handler for App {
             return Err(Response::text(403, "forbidden"));
         }
         if r.path == [""] && self.same(r.query("t")) {
-            let cookie = format!("flatspread={}; Path=/; HttpOnly; SameSite=Strict", self.token);
+            let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict", self.cookie(), self.token);
             // This page goes on by itself: a browser that came from a file would not show the
             // cookie after a mere redirect.
             let go = "<!doctype html><title>Flatspread</title><meta http-equiv=\"refresh\" content=\"0;url=/\">";
             return Err(Response::new(200, "text/html; charset=utf-8", go).with("Set-Cookie", cookie).with("Cache-Control", "no-store"));
         }
-        if !r.cookie("flatspread").is_some_and(|c| self.same(c)) {
+        if !r.cookie(&self.cookie()).is_some_and(|c| self.same(c)) {
             return Err(Response::text(403, "Open Flatspread from the app."));
         }
         Ok(if r.path.last().is_some_and(|p| p == "import") { MAX_PHOTO } else { MAX_REQUEST })

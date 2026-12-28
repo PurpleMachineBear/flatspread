@@ -1,6 +1,6 @@
 //! Owns the scanner connection, the live preview and automatic capture on page turns.
 
-use super::book::Place;
+use super::aim::{Aim, Pending};
 use super::library::Library;
 use super::turn::TurnDetector;
 use super::{msg, Changes, Fail};
@@ -40,14 +40,11 @@ pub struct State {
     pub error: String,
     frame: Option<Arc<Vec<u8>>>,
     seq: u64,
-    pub auto: bool,
+    pub aim: Aim,
     pub light: i64,
     relit: bool, // the brightness has just been changed
-    pub book: String,                  // where captures go
     pub pending: Option<Pending>, // the photo asked for
     landing: Option<String>, // the book for which one is being saved
-    pub retake: String,               // the capture that the next photo replaces, whoever triggers it
-    pub before: String,               // the capture that the next one is put before; empty: at the end
     calib: Option<Vec<u8>>,
     last: (String, String),     // book and shot of the newest photo, for its laser image
     pub unsaved: VecDeque<Unsaved>, // photos that found no room on the disk, the oldest first
@@ -68,28 +65,16 @@ pub struct Taken {
     pub shot: String,
     pub was: String,    // the capture whose place it took, if any
     pub before: String, // or that it was put before
+    pub step: u64,      // see `Steps`
     pub auto: bool,     // it was taken because a page was turned
     pub lost: bool,     // the page or the book it was meant for is gone
 }
 const REMEMBERED: usize = 1000;
 
-/// Where the next photo belongs, whatever book is open by the time it arrives.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pending {
-    pub book: String,
-    pub replace: String, // the capture it takes the place of, if any
-    pub before: String,  // or that it goes before
-    pub auto: bool,      // a page was turned
-    pub asked: Instant,
-}
-
 /// A photo that is in memory only.
 #[derive(Clone)]
 pub struct Unsaved {
-    book: String,
-    replace: String,
-    before: String,
-    auto: bool,
+    what: Pending,
     photo: Arc<Vec<u8>>,
     laser: Option<Vec<u8>>,
     calib: Option<Vec<u8>>,
@@ -100,11 +85,6 @@ impl State {
     /// so once this ends the page may be turned. By then the photo is in its book.
     pub fn taking(&self) -> bool {
         self.landing.is_some() || self.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PHOTO_WAIT)
-    }
-}
-impl Pending {
-    pub fn new(book: &str, replace: &str, before: &str, auto: bool) -> Pending {
-        Pending { book: book.into(), replace: replace.into(), before: if replace.is_empty() { before.into() } else { String::new() }, auto, asked: Instant::now() }
     }
 }
 
@@ -182,7 +162,7 @@ impl Scanner {
                     let mut s = lock(&self.state);
                     s.frame = Some(b.clone());
                     s.seq += 1;
-                    (s.auto, s.by_hand.take(), std::mem::take(&mut s.relit))
+                    (s.aim.watches(), s.by_hand.take(), std::mem::take(&mut s.relit))
                 };
                 self.wake.notify_all();
                 if let Some(view) = by_hand {
@@ -204,7 +184,7 @@ impl Scanner {
                     s.retries += again.is_some() as u32;
                     let go = turned || again.is_some();
                     if go {
-                        s.pending = Some(Pending::new(&s.book, &again.unwrap_or_default(), &s.before, true));
+                        s.pending = Some(s.aim.ask(&again.unwrap_or_default(), true));
                     }
                     go
                 };
@@ -219,19 +199,12 @@ impl Scanner {
                     // A photo that never came must not have this one put in its place.
                     let p = s.pending.take().filter(|p| p.asked.elapsed() < PHOTO_WAIT);
                     // Without one, a button at the scanner was pressed.
-                    let p = p.unwrap_or_else(|| Pending::new(&s.book, &s.retake, &s.before, false));
-                    // A retake holds for one photo, and so does a place in between: the next ones go
-                    // to the end. But one asked for before that was is not meant by it.
-                    if p.replace == s.retake {
-                        s.retake.clear();
-                    }
-                    if p.before == s.before {
-                        s.before.clear();
-                    }
+                    let p = p.unwrap_or_else(|| s.aim.ask("", false));
+                    s.aim.arrived(&p);
                     // With a calibration, this scanner sends a laser image after every photo.
                     let wait = if s.calib.is_some() { LASER_WAIT } else { Duration::ZERO };
                     (s.last, s.landing) = (Default::default(), Some(p.book.clone()));
-                    (Unsaved { book: p.book, replace: p.replace, before: p.before, auto: p.auto, photo: Arc::new(photo), laser: None, calib: None }, wait)
+                    (Unsaved { what: p, photo: Arc::new(photo), laser: None, calib: None }, wait)
                 };
                 // Those before it have to go first.
                 let r = if lock(&self.state).unsaved.is_empty() { self.save(&new, wait) } else { Err(msg::UNSAVED.into()) };
@@ -270,26 +243,28 @@ impl Scanner {
 
     /// Enters a photo into its book and returns where it is. If the book is gone, a new one starts.
     fn save(&self, u: &Unsaved, wait: Duration) -> Result<(String, String), String> {
-        let mut book = u.book.clone();
+        let mut book = u.what.book.clone();
         if self.lib.snapshot(&book).is_err() {
-            let was = std::mem::take(&mut lock(&self.state).book);
-            if !was.is_empty() && was != book {
-                lock(&self.state).book = was; // only the one asked for is gone
+            let mut s = lock(&self.state);
+            if s.aim.book == book {
+                s.aim.open(""); // it is gone
             }
-            book = if u.book.is_empty() { self.some_book() } else { self.new_book() }.map_err(|e| e.msg)?;
+            drop(s);
+            book = if u.what.book.is_empty() { self.some_book() } else { self.new_book() }.map_err(|e| e.msg)?;
         }
-        let place = if !u.replace.is_empty() { Place::Of(&u.replace) } else if !u.before.is_empty() { Place::Before(&u.before) } else { Place::End };
-        let new = self.lib.add(&book, &u.photo, place, true, wait).map_err(|e| e.msg)?;
+        let new = self.lib.add(&book, &u.photo, u.what.place(), true, wait).map_err(|e| e.msg)?;
+        let end = self.lib.snapshot(&book).is_ok_and(|b| b.there().next_back().is_some_and(|s| s.id == new.id));
         if let Err(e) = new.saved {
-            lock(&self.state).auto = false;
+            lock(&self.state).aim.switch(false);
             // It is on disk, and the next start would enter it. Until then nobody would see more.
             if e.code == 409 {
                 self.fail(e.msg);
             }
         }
         let mut s = lock(&self.state);
+        s.aim.entered(&book, end);
         s.count += 1;
-        let taken = Taken { n: s.count, lost: new.lost || book != u.book && !u.book.is_empty(), book: book.clone(), shot: new.id.clone(), was: new.was.unwrap_or_default(), before: u.before.clone(), auto: u.auto };
+        let taken = Taken { n: s.count, lost: new.lost || book != u.what.book && !u.what.book.is_empty(), book: book.clone(), shot: new.id.clone(), was: new.was.unwrap_or_default(), before: u.what.before.clone(), step: new.step, auto: u.what.auto };
         s.taken.push_back(taken);
         if s.taken.len() > REMEMBERED {
             s.taken.pop_front();
@@ -301,7 +276,7 @@ impl Scanner {
     fn set_aside(self: &Arc<Self>, u: Unsaved, why: String) {
         let first = {
             let mut s = lock(&self.state);
-            s.auto = false;
+            s.aim.switch(false);
             s.error = why;
             if s.unsaved.len() < MOST_UNSAVED {
                 s.unsaved.push_back(u);
@@ -364,8 +339,8 @@ impl Scanner {
     /// Lets go of a book that was thrown away.
     pub fn forget(&self, book: &str) {
         let mut s = lock(&self.state);
-        if s.book == book {
-            (s.book, s.auto, s.retake, s.before) = (String::new(), false, String::new(), String::new());
+        if s.aim.book == book {
+            s.aim = Aim { paused: s.aim.paused, ..Aim::default() };
             (s.retry, s.retries, s.pending) = (None, 0, None);
         }
     }
@@ -373,20 +348,20 @@ impl Scanner {
     /// Whether a photo for this book is on its way or not saved yet.
     pub fn awaits(&self, book: &str) -> bool {
         let s = lock(&self.state);
-        s.taking() && (s.landing.as_deref() == Some(book) || s.pending.as_ref().is_some_and(|p| p.book == book)) || s.unsaved.iter().any(|u| u.book == book)
+        s.taking() && (s.landing.as_deref() == Some(book) || s.pending.as_ref().is_some_and(|p| p.book == book)) || s.unsaved.iter().any(|u| u.what.book == book)
     }
 
     /// The book for a photo that is meant for none: the one that captures go to. Without one, a new
     /// one starts, and only one, however many photos ask at the same time.
     pub fn some_book(&self) -> Result<String, Fail> {
         let _one = lock(&self.starting);
-        let now = lock(&self.state).book.clone();
+        let now = lock(&self.state).aim.book.clone();
         if self.lib.snapshot(&now).is_ok() {
             return Ok(now);
         }
         let mut s = lock(&self.state);
-        if s.book == now {
-            (s.book, s.before, s.retake) = Default::default(); // it is gone
+        if s.aim.book == now {
+            s.aim.open(""); // it is gone
         }
         drop(s);
         self.new_book()
@@ -395,8 +370,8 @@ impl Scanner {
     fn new_book(&self) -> Result<String, Fail> {
         let id = self.lib.create("")?.id;
         let mut s = lock(&self.state);
-        if s.book.is_empty() {
-            s.book = id.clone();
+        if s.aim.book.is_empty() {
+            s.aim.open(&id);
         }
         Ok(id)
     }
@@ -406,18 +381,19 @@ impl Scanner {
         self.changes.bump();
     }
 
-    /// Sets the book that captures go to, whether page turns trigger them, and the capture that
-    /// the next one replaces, if any.
-    /// `before` names the one that the next capture is put before; empty: it goes to the end.
-    pub fn target(&self, book: &str, auto: bool, retake: &str, before: &str) {
+    /// Changes what the next photo is for.
+    pub fn aim(&self, f: impl FnOnce(&mut Aim)) {
         let mut s = lock(&self.state);
-        (s.retake, s.before) = (retake.into(), before.into());
-        if s.book != book {
+        let was = s.aim.clone();
+        f(&mut s.aim);
+        if s.aim.book != was.book {
             (s.retry, s.retries) = (None, 0); // it belongs to the other book
         }
-        (s.book, s.auto) = (book.into(), auto);
+        let same = s.aim == was;
         drop(s);
-        self.changes.bump();
+        if !same {
+            self.changes.bump();
+        }
     }
 
     /// Ends the connection. Photos already taken are still stored before it goes.
@@ -446,13 +422,8 @@ impl Scanner {
             if s.unsaved.len() >= MOST_UNSAVED {
                 return Err(msg::NO_ROOM.into());
             }
-            if s.book != book {
-                s.before.clear();
-                s.retake.clear();
-            }
-            s.book = book.into();
-            let replace = if replace.is_empty() { s.retake.clone() } else { replace.into() };
-            s.pending = Some(Pending::new(book, &replace, &s.before, false));
+            s.aim.open(book);
+            s.pending = Some(s.aim.ask(replace, false));
             s.error.clear();
             (s.retry, s.retries) = (None, 0);
             s.by_hand = s.frame.clone();
@@ -480,7 +451,7 @@ impl Scanner {
     /// the same page is still lying there.
     pub fn processed(&self, book: &str, shot: &str, blurred: bool) {
         let mut s = lock(&self.state);
-        if blurred && s.auto && s.retries < 2 && s.last == (book.into(), shot.into()) {
+        if blurred && s.aim.watches() && s.retries < 2 && s.last == (book.into(), shot.into()) {
             s.retry = Some(shot.into());
         }
     }
