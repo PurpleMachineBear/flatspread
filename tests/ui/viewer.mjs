@@ -89,6 +89,14 @@ test('a gap names the pages that may be missing, and leads to where they can be 
   assert.match(await cap(b), /Pages 3–4 of the book may be missing/); assert.match(await cap(c), /Same printed number as page 1/); assert.match(await cap(d), /Page 8 of the book may be missing/); assert.match(await cap(e), /Printed numbers jump from 10 to 80/); assert.equal(await text('#warnMsg'), '4 pages to check'); await picture('gap');
   await view(3); assert.equal(await text('#vCaps > div:first-child > span'), 'Page 3: Pages 3–4 of the book may be missing'); assert.deepEqual(await main(), ['vIns']); await picture('gap-viewer'); await key('ArrowRight'); assert.deepEqual(await main(), []); assert.equal(await shown('#vIns'), false); await key('ArrowLeft'); await click('#vIns'); await until(`S.scanner.before === '${b}'`); assert.match(await text('#armedMsg'), /goes before pages 3–4/);
 });
+test('pages missing here are looked for elsewhere in the book, and among those taken out', read(6), async () => {
+  const [a, b, c, d] = await ids(), cap = k => text(`[data-key="${k}/0"] .cap`), main = () => ev('[...$("vBoth").querySelectorAll(".primary")].filter(usable).map(b => b.id)');
+  const all = await keysOf(0, 1, 2, 3, 4, 5), n = Object.fromEntries([1, 2, 5, 0, 3, 0].map((v, i) => [all[i], v]).filter(e => e[1])); await wrong({ [b + '/0']: { gap: [2, 5] } }); await ev(`(window.numbers = ${JSON.stringify(n)}, refresh())`);
+  assert.match(await cap(b), /Book page 3–4 is not here but on page 5–6/); await view(3); assert.deepEqual(await main(), []); await picture('elsewhere'); await leave();
+  // Of one of the two nothing is known: then it may be missing.
+  await ev(`(window.numbers = ${JSON.stringify({ [all[0]]: 1, [all[4]]: 9 })}, refresh())`); assert.match(await cap(b), /Pages 3–4 of the book may be missing/);
+  await ev(`askRemove(['${a}'])()`); await settled(); assert.match(await cap(b), /may be missing \(2 pages removed here\)/); await undo(); assert.doesNotMatch(await cap(b), /removed here/);
+});
 test('one key says that a page is fine, and goes on where checking had stopped', read(6), async () => {
   const [, b, c, d] = await ids(), first = b + '/0', marks = { [first]: { blurred: true }, [b + '/1']: { glare: true }, [c + '/0']: { gap: [2, 5] }, [d + '/0']: { covered: true } }; await wrong(marks); await click('#warn'); assert.equal(await at(), 1); const hint = () => ev('[...$("vCaps").querySelectorAll(".fine:not([hidden]) kbd")].map(k => k.style.visibility !== "hidden")');
   assert.deepEqual(await hint(), [true, false]); assert.deepEqual(await ev('[...$("vCaps").children].map(d => d.firstChild.textContent)'), ['Page 3: Blurred, please retake', 'Page 4: Glare; move the book a little and retake']); await picture('fine-key'); assert.equal(await text('#vFlagN'), '(2)');

@@ -251,6 +251,8 @@ impl Scanner {
             }
             drop(s);
             book = if u.what.book.is_empty() { self.some_book() } else { self.new_book() }.map_err(|e| e.msg)?;
+            // Whatever else waits for the one that is gone goes along, and so does this one the next time.
+            lock(&self.state).unsaved.iter_mut().filter(|w| w.what.book == u.what.book).for_each(|w| w.what.book.clone_from(&book));
         }
         let new = self.lib.add(&book, &u.photo, u.what.place(), true, wait).map_err(|e| e.msg)?;
         let end = self.lib.snapshot(&book).is_ok_and(|b| b.there().next_back().is_some_and(|s| s.id == new.id));

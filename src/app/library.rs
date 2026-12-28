@@ -342,11 +342,7 @@ impl Library {
             self.sweep(&d);
         }
         let mut o = Open::new(book, at, hash(&text.unwrap_or_default()));
-        for photo in self.photos(id) {
-            if o.book.page(&photo).is_none() {
-                o.made |= self.adopt(&mut o.book, photo) as u64;
-            }
-        }
+        self.adopt_all(&mut o);
         self.clear(&o.book, &[]);
         if d.join(BIN).exists() {
             return lock(&self.bin).push(o);
@@ -356,6 +352,15 @@ impl Library {
             // The book itself knows by now where they go.
             for f in fs::read_dir(d.join("raw")).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == PLACE)) {
                 let _ = delete(&f.path());
+            }
+        }
+    }
+
+    /// Enters what lies there of a book that does not know it.
+    fn adopt_all(&self, o: &mut Open) {
+        for photo in self.photos(&o.book.id) {
+            if o.book.page(&photo).is_none() {
+                o.made += self.adopt(&mut o.book, photo) as u64;
             }
         }
     }
@@ -442,7 +447,7 @@ impl Library {
     /// Whether every page of a finished photo is there; a power cut can lose them.
     fn complete(&self, book: &str, shot: &str, name: i64, pages: usize, bits: bool) -> bool {
         let has = |i, ext| fs::metadata(self.page_path(book, shot, name, i, ext)).is_ok_and(|m| m.len() > 0);
-        (0..pages).all(|i| has(i, ".jpg") && (!bits || has(i, ".bits")))
+        (0..pages).all(|i| [".jpg", ".thumb.jpg", ".map"].iter().all(|e| has(i, e)) && (!bits || has(i, ".bits")))
     }
 
     /// The pages with this name, if they have been made. What tells of them is written last.
@@ -572,7 +577,7 @@ impl Library {
             _ => return Ok(()),
         };
         let p = self.dir(id).join("book.json");
-        let r = write_durable(&p, text.as_bytes()).map(|_| (stamp(&p), hash(text.as_bytes()))).map_err(Fail::from);
+        let r = self.with_room(|| write_durable(&p, text.as_bytes())).map(|_| (stamp(&p), hash(text.as_bytes()))).map_err(Fail::from);
         if let Some(o) = lock(&self.books).get_mut(id) {
             o.writing = false;
             match &r {
@@ -730,7 +735,7 @@ impl Library {
         if let Some(at) = place.write() {
             let _ = write_atomic(&note, at.as_bytes());
         }
-        write_atomic(&raw, jpg).inspect_err(|_| drop(delete(&note)))?;
+        self.with_room(|| write_atomic(&raw, jpg)).inspect_err(|_| drop(delete(&note)))?;
         self.hurry(book, &id, Wish::New, wait);
         let entered = self.apply(book, |b, steps| {
             let (was, lost) = b.enter(s, place);
@@ -807,13 +812,15 @@ impl Library {
 
     /// Brings back a book from `discard`.
     pub fn unbin(&self, book: &str) -> Res<()> {
-        let o = {
+        let mut o = {
             let mut bin = lock(&self.bin);
             let i = bin.iter().position(|o| o.book.id == book).ok_or_else(Fail::not_found)?;
             delete(&self.dir(book).join(BIN))?;
             bin.remove(i)
         };
+        self.adopt_all(&mut o); // one may have come at the very moment when the book went
         self.resume(o);
+        let _ = self.save(book, u64::MAX); // nobody tried while it was away
         self.reader.later(self, leaves(&self.snapshot(book)?));
         self.changes.bump();
         Ok(())
@@ -863,7 +870,10 @@ impl Library {
                 let Some(i) = b.now(shot) else { continue };
                 let s = b.shot(i);
                 if seen {
-                    accept(&mut s.fine, what);
+                    // How another photo looks, which took its place meanwhile, nobody has seen.
+                    if s.id == *shot || what.contains('>') {
+                        accept(&mut s.fine, what);
+                    }
                 } else {
                     decide(&mut s.out, what, out);
                 }
@@ -948,7 +958,7 @@ impl Library {
             Ok(m) => Ok(m),
             Err(Why::Photo(e)) => Err(e),
             Err(Why::Disk(e)) => {
-                self.make_room(&j.book);
+                self.make_room();
                 self.put_off(j, e);
                 return true;
             }
@@ -1010,13 +1020,23 @@ impl Library {
         self.changes.bump();
     }
 
-    /// Deletes pages that were only kept for somebody who goes back to them.
-    pub(super) fn make_room(&self, book: &str) {
+    /// Deletes pages that were only kept for somebody who goes back to them, of all books.
+    pub(super) fn make_room(&self) {
         let q = lock(&self.jobs); // nobody begins with another one meanwhile
         let books = lock(&self.books);
-        if let (Some(o), None) = (books.get(book), &*lock(&self.exporting)) {
-            self.clear(&o.book, &q.now.iter().map(|j| j.shot.clone()).collect::<Vec<_>>());
+        if lock(&self.exporting).is_none() {
+            let busy: Vec<_> = q.now.iter().map(|j| j.shot.clone()).collect();
+            books.values().for_each(|o| self.clear(&o.book, &busy));
         }
+    }
+
+    /// Writes what cannot be made again. Where that fails, it is tried once more without the pages
+    /// that can.
+    fn with_room(&self, write: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        write().or_else(|_| {
+            self.make_room();
+            write()
+        })
     }
 
     /// Works out the pages of one capture. Also says how many milliseconds that took.

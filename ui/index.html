@@ -70,7 +70,6 @@
       <strong id="pickedN"></strong>
       <button id="pExport" class="primary">Export</button><button id="pLook" aria-haspopup="dialog" aria-expanded="false">Colors, rotation<svg><use href="#i-down"/></svg></button><button id="pHide">Leave out</button><button id="pShow" hidden>Include</button><button id="pFine" hidden>Pages are fine</button><button id="pMove">Move…</button><button id="pDel">Remove</button>
       <button id="pNone" class="icon" aria-label="Clear selection"><svg><use href="#i-close"/></svg></button>
-      <span id="pNote" class="small dim"></span>
     </div>
   </section>
 </main>
@@ -143,7 +142,7 @@
     </fieldset>
     <div id="exNote" class="note row" hidden><span id="exWarn" class="grow"></span><button type="button" id="exCheck">Check pages</button></div>
     <p id="exWrong" class="note" hidden></p>
-    <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo" aria-describedby="exWarn">Export</button></div>
+    <div class="row end"><button class="primary" id="exGo" aria-describedby="exWarn">Export</button></div>
   </form>
   <div id="exBusy" hidden><p id="exWhat" tabindex="-1"></p><progress id="exBar" aria-labelledby="exWhat"></progress><p class="small dim">You can close this window. The export goes on.</p><div class="row end"><button id="exStop">Cancel</button></div></div>
   <div id="exDone" hidden>

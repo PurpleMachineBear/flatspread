@@ -247,19 +247,6 @@ impl App {
                 self.lib.stop_export();
                 Ok(ok())
             }
-            ("POST", ["exported", "folder"]) => {
-                let dir = self.exports();
-                if self.settings.exports().is_none() {
-                    fs::create_dir_all(&dir)?;
-                } else if !dir.is_dir() {
-                    return Err(Fail::bad(msg::NO_FOLDER));
-                }
-                // The newest file in it, if the folder is ours, and else the one exported last
-                let new = || fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
-                let last = lock(&self.exported).1.clone().filter(|p| p.parent() == Some(&dir) && p.exists());
-                (self.desk.show)(&last.or_else(|| if self.settings.exports().is_none() { new() } else { None }).unwrap_or(dir));
-                Ok(ok())
-            }
             ("POST", ["exports", "choose"]) => {
                 let ask = self.desk.folder.ok_or_else(Fail::not_found)?;
                 if let Some(dir) = ask(&self.exports()).filter(|d| d.is_absolute() && d.is_dir()) {

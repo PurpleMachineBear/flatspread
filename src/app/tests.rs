@@ -11,6 +11,7 @@ use super::turn::TurnDetector;
 use super::{msg, Changes};
 use crate::device::{Event, Queue, Source};
 use crate::json::{obj, Json};
+use crate::sys::fault::{self, Kind};
 use crate::{jpeg, sim, sys};
 use std::fs;
 use std::io::{Read, Write};
@@ -1341,6 +1342,121 @@ fn removed_pages_of_earlier_versions_have_a_place() {
     }
 }
 
+/// The versions before that noted `at` among those still in the book, and what was beside it. Whatever
+/// was taken out, in whichever order: it has its old place again.
+#[test]
+fn removed_pages_go_back_beside_what_was_there() {
+    let id = |c: char| format!("20260102-11503{}-000001", 9 - (c as u8 - b'a')); // the names tell another order
+    let whole = |s: &str| {
+        let mut b = Book::new("20260102-115028-a1b2c3", "x".into(), "2026-01-02T11:50:28.0+00:00".into(), Default::default());
+        s.chars().for_each(|c| drop(b.enter(Shot::new(id(c), b.created.clone(), 300.0, false), Place::End)));
+        b
+    };
+    let shots = |s: &str| if let Some(Json::Arr(v)) = whole(s).write().get("shots") { v.clone() } else { Vec::new() };
+    let mut ways = vec![(String::from("abcde"), Vec::<Json>::new())];
+    let mut n = 0;
+    while let Some((there, removed)) = ways.pop() {
+        let Json::Obj(mut j) = whole(&there).write() else { panic!() };
+        j.push(("removed".into(), Json::Arr(removed.clone())));
+        let r = Book::read(Json::Obj(j).write(false).as_bytes()).unwrap();
+        assert_eq!(r.shots.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), "abcde".chars().map(id).collect::<Vec<_>>(), "{there} is left");
+        assert_eq!(r.there().count(), there.len());
+        n += 1;
+        for (at, c) in there.char_indices() {
+            let beside = |i: Option<usize>| i.and_then(|i| there.chars().nth(i)).map_or(String::new(), id);
+            let one = obj([("at", at.into()), ("after", beside(at.checked_sub(1)).as_str().into()), ("before", beside(Some(at + 1)).as_str().into()), ("shot", shots(&c.to_string())[0].clone())]);
+            ways.push((there.replace(c, ""), removed.iter().cloned().chain([one]).collect()));
+        }
+    }
+    assert_eq!(n, 1 + 5 + 20 + 60 + 120 + 120);
+}
+
+/// Pages that can be made again keep nothing off the disk that cannot, in whichever book they are.
+#[test]
+fn what_can_be_made_again_gives_way() {
+    let d = Dir::new();
+    let l = Library::read(&d.0, Arc::default(), None).unwrap();
+    let [id, other] = ["x", "y"].map(|t| l.create(t).ok().unwrap().id);
+    let s = l.add(&other, &sheet(0), Place::End, true, Duration::ZERO).ok().unwrap().id;
+    let old = l.page_path(&other, &s, 5, 0, ".jpg");
+    let full = |all: bool, f: &dyn Fn() -> bool| {
+        fs::write(&old, b"an earlier look").unwrap();
+        fault::plan(Some((0, if all { Kind::Full } else { Kind::Once })));
+        let ok = f();
+        fault::over();
+        assert!(!old.exists(), "it is still there");
+        assert_eq!(ok, !all);
+    };
+    for all in [true, false] {
+        full(all, &|| l.add(&id, &sheet(40), Place::End, true, Duration::ZERO).is_ok());
+        full(all, &|| l.rename(&id, "z", Word::default()).is_ok() && !l.unsaved());
+    }
+    assert_eq!(l.snapshot(&id).ok().unwrap().shots.len(), 1);
+}
+
+/// A book may be thrown away while photos for it wait for room. They go to one new book, together.
+#[test]
+fn photos_that_wait_stay_together() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, c) = faked();
+    let id = c.book("x");
+    c.app.scan.aim(|a| a.open(&id));
+    let raw = c.dir.0.join(&id).join("raw");
+    fs::set_permissions(&raw, fs::Permissions::from_mode(0o555)).unwrap();
+    let waiting = || sys::lock(&c.app.scan.state).unsaved.len();
+    for n in 0..2 {
+        f.q.push(Event::Photo(sheet(n * 40)));
+        until("it does not wait", || waiting() == n + 1);
+    }
+    c.app.lib.discard(&id, false).ok().unwrap();
+    c.app.scan.forget(&id);
+    for _ in 0..5 {
+        fault::plan(Some((2, Kind::Full))); // room for a small file, but not for a photo
+        c.app.scan.waiting();
+        fault::over();
+    }
+    assert!(c.app.lib.list().len() <= 1, "{} books", c.app.lib.list().len());
+    until("they still wait", || c.app.scan.waiting() == 0);
+    fs::set_permissions(&raw, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(c.app.lib.list().iter().map(|b| c.app.lib.snapshot(&b.id).ok().unwrap().shots.len()).collect::<Vec<_>>(), [2]);
+}
+
+/// How a photo looks is found fine for that photo, also where another one takes its place at the
+/// same time. What is left out, and jumps of the numbers, belong to the page.
+#[test]
+fn a_retake_is_not_fine_before_it_was_seen() {
+    let d = Dir::new();
+    let l = Library::read(&d.0, Arc::default(), None).unwrap();
+    let id = l.create("x").ok().unwrap().id;
+    let a = l.add(&id, &sheet(0), Place::End, true, Duration::ZERO).ok().unwrap().id;
+    l.add(&id, &sheet(40), Place::Of(&a), true, Duration::ZERO).ok().unwrap();
+    l.mark(&id, &[(a.clone(), "L".into())], true, &[(a.clone(), "L blurred".into()), (a, "13>20".into())], Word::default()).ok().unwrap();
+    let b = l.snapshot(&id).ok().unwrap();
+    assert_eq!((&b.shots[0].fine[..], &b.shots[0].out[..]), (&["13>20".to_string()][..], &["L".to_string()][..]));
+}
+
+/// Whichever file of a page is lost, the page is made again.
+#[test]
+fn a_page_with_a_file_lost_is_made_again() {
+    let c = start(none());
+    let id = c.book("x");
+    c.import(&id, &sheet(0));
+    let b = c.wait(&id, done(1));
+    c.app.quit();
+    for ext in [".jpg", ".thumb.jpg", ".map"] {
+        for gone in [true, false] {
+            let d = copy_of(&c, &id);
+            let l = Library::read(&d.0, Arc::default(), None).unwrap();
+            let at = |l: &Library| l.snapshot(&id).ok().unwrap().shots[0].status;
+            assert_eq!(at(&l), Status::Done);
+            let p = l.page_path(&id, &b.shots[0].id, b.shots[0].made, 0, ext);
+            drop(l);
+            if gone { fs::remove_file(&p) } else { fs::write(&p, b"") }.unwrap();
+            assert_eq!(at(&Library::read(&d.0, Arc::default(), None).unwrap()), Status::Queued, "without {ext}");
+        }
+    }
+}
+
 /// Somebody who asks for a retake while a photo is still on its way gets both.
 #[test]
 fn a_photo_on_its_way_does_not_end_a_retake() {
@@ -1470,7 +1586,6 @@ fn exports_go_into_the_folder_that_was_chosen() {
     assert_eq!(made, ["x (2).pdf", "x (5).pdf", "x"]);
     assert!(theirs.iter().all(|p| fs::read(p).unwrap() == b"theirs") && fs::read_link(c.dir.0.join("mine/x (4).pdf")).is_ok(), "written over");
     assert_eq!(fs::read_dir(c.dir.0.join("mine")).unwrap().count(), 8, "something was left behind");
-    assert_eq!(c.post("exported/folder", b"{}").code, 200);
     // It is known the next time, and nothing in it is swept away.
     c.app.quit();
     let d = start_in(copy_all(&c), none());
@@ -1479,7 +1594,6 @@ fn exports_go_into_the_folder_that_was_chosen() {
     // One that is away, as with its disk, is not made anew.
     fs::rename(c.dir.0.join("mine"), c.dir.0.join("away")).unwrap();
     assert_eq!(d.post(&format!("books/{id}/export"), b"{}").str("error"), msg::NO_FOLDER);
-    assert_eq!(d.post("exported/folder", b"{}").str("error"), msg::NO_FOLDER);
     assert!(!c.dir.0.join("mine").exists());
 }
 
@@ -1697,13 +1811,13 @@ fn an_export_keeps_the_pages_it_began_with() {
         c.post(&format!("books/{id}/options"), look_of(&ids[0], "{\"options\":{\"color\":\"gray\",\"quality\":86}}".into()).as_bytes());
         c.post(&format!("books/{id}/remove"), &list("shots", &ids[1..2], ""));
         c.wait(&id, |b| done(1)(b) && b.shots[0].mode == "gray");
-        c.app.lib.make_room(&id);
+        c.app.lib.make_room();
         assert!((0..2).all(|k| file(&b, k).exists()), "taken away from the export");
         c.post("exporting/stop", b"{}");
         assert_eq!(first.join().unwrap().str("error"), msg::STOPPED);
     });
     until("what nobody needs stays", || {
-        c.app.lib.make_room(&id); // the photo may still be in work
+        c.app.lib.make_room(); // the photo may still be in work
         !file(&b, 0).exists()
     });
     assert!(file(&c.app.lib.snapshot(&id).ok().unwrap(), 0).exists());
@@ -2095,6 +2209,7 @@ fn an_export_says_what_the_pages_say() {
             let put = |ext: &str, b: &[u8]| fs::write(to.join("pages").join(format!("{shot}_r{made}_{i}{ext}")), b).unwrap();
             put(".jpg", &jpeg::encode(&vec![light; w * 1500], w, 1500, 1, 90).unwrap());
             put(".thumb.jpg", &jpeg::encode(&vec![light; w / 4 * 375], w / 4, 375, 1, 90).unwrap());
+            put(".map", b"[]");
             format!("{{\"side\":\"{side}\",\"w\":{w},\"h\":1500}}")
         });
         let page = page.collect::<Vec<_>>().join(",");

@@ -1,5 +1,5 @@
 // The pages of a book: choosing, moving, removing, bringing back
-import { active, assert, box, click, double, drag, ev, frames, goods, ids, idle, item, items, key, keysOf, leave, look, mod, mouse, openBook, newBook, order, pg, picture, read, redo, right, scan, settled, shoot, shown, stub, test, text, tick, toTile, total, type, undo, until, view, wait, wheel, wrong } from './help.mjs';
+import { active, assert, box, click, double, drag, ev, frames, goods, ids, idle, item, items, key, keysOf, leave, look, mod, mouse, openBook, newBook, order, pg, picture, read, redo, right, scan, settled, shoot, shown, still, stub, test, text, tick, toTile, total, type, undo, until, view, wait, wheel, wrong } from './help.mjs';
 
 test('pages are selected singly, as a range and all at once', read(9), async () => {
   await click(tick(2)); assert.equal(await text('#pickedN'), 'Selected: pages 1–2'); await picture('one-photo'); await click(pg(5), 8); assert.equal(await text('#pickedN'), '6 selected'); await click(pg(5)); assert.equal(await text('#pickedN'), '4 selected'); await picture('selected');
@@ -8,12 +8,19 @@ test('pages are selected singly, as a range and all at once', read(9), async () 
   await click(tick(1)); await click(pg(9), 8); assert.equal(await ev('sel.size'), 5); await click(pg(4), 8); assert.equal(await ev('sel.size'), 2); await key('ArrowLeft', 8); assert.equal(await ev('sel.size'), 1);
 });
 test('several pages are selected and removed by plain clicks', read(5), async () => {
-  const all = await ids(); await click('#pick'); assert.equal(await text('#pickedN'), 'Click the pages you want, or draw a frame around them'); assert.equal(await ev('[$("pDel"), $("pMove"), $("pExport"), $("pHide")].every(b => b.disabled)'), true); await picture('picking');
+  const all = await ids(); await click('#pick'); assert.equal(await text('#pickedN'), 'Click or frame pages'); assert.equal(await ev('[$("pDel"), $("pMove"), $("pExport"), $("pHide")].every(b => b.disabled)'), true); await picture('picking');
   for (const n of [1, 6, 4, 6]) await click(pg(n)); assert.equal(await text('#pickedN'), '4 selected'); assert.equal(await ev('$("viewer").open'), false);
   await click('#pDel'); await order(all.slice(2)); assert.equal(await shown('#picked'), false); await undo(); await order(all);
   // Either page stands for the photo, and whoever takes the last one back goes on selecting.
   await click(tick(1)); await click(pg(2)); assert.deepEqual(await ev('[sel.size, picking, $("viewer").open]'), [0, true, false]); await click(pg(4)); assert.equal(await text('#pickedN'), 'Selected: pages 3–4'); await key('Escape'); assert.equal(await shown('#picked'), false);
   await view(1);
+});
+test('while one selects, a frame also begins on a page, and a selected page is dragged', read(5), async () => {
+  const mid = k => ev(`(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector('[data-key="' + list[${k}].key + '"]').getBoundingClientRect())`), chosen = () => ev('list.map((x, i) => sel.has(x.s.page) ? i + 1 : 0).filter(Boolean)'), all = await ids();
+  await ev('(scroller.scrollTop = 0, 1)'); await click('#pick'); const [a, b] = [await mid(0), await mid(2)]; await drag(a, b); assert.deepEqual(await chosen(), [1, 2, 3, 4]); assert.equal(await shown('#band'), false); assert.equal(await ev('$("viewer").open'), false);
+  await key('Escape'); await click('#pick'); await click(await mid(0)); assert.deepEqual(await chosen(), [1, 2]); // the next click is one again
+  await key('Escape'); await click('#pick'); await drag(a, b); await key('Escape'); await click(pg(1)); await until('$("viewer").open'); await leave(); // and also where that opens a page
+  await key('Escape'); await click('#pick'); await key('Escape'); assert.notEqual(await active(), 'pick'); assert.deepEqual(await ids(), all);
 });
 test('a frame drawn from an empty place selects, and a click there ends that', read(9), async () => {
   const at = (k, dx, dy) => ev(`(r => [r.left + ${dx}, r.top + ${dy}])(document.querySelector('[data-key="' + list[${k}].key + '"]').firstChild.getBoundingClientRect())`), chosen = () => ev('list.map((x, i) => sel.has(x.s.page) ? i + 1 : 0).filter(Boolean)'), n = (await ids()).length; await look(900, 600);
@@ -36,16 +43,30 @@ test('while one selects, a double click opens and changes nothing', read(3), asy
 test('selecting moves nothing, and the bar does not cover what was just chosen', scan(9), async () => {
   await ev('(scroller.scrollTop = 0, 1)'); await frames(); const id = await ev(`(s => [...$('grid').children].findLast(c => c.getBoundingClientRect().top < s.bottom - 30).dataset.id)(scroller.getBoundingClientRect())`), card = `(cards.get('${id}'))`, r = await box(card);
   await click([r.left + r.width / 2, Math.min(r.top + 20, 850)], mod); await until('sel.size === 1'); await until(`(r => r.bottom <= $('picked').getBoundingClientRect().top + 2 || r.height > scroller.clientHeight)(cards.get('${id}').getBoundingClientRect())`); await picture('bar'); await key('Escape');
-  await ev('toEnd()'); await click('#pick'); await ev('(window.watched = $("grid").lastElementChild.dataset.id, 1)'); const y = () => ev('Math.round(cards.get(watched).getBoundingClientRect().top)'), top = await y(); await ev('($("grid").lastElementChild.firstElementChild.click(), 1)'); assert.equal(await ev('sel.size'), 1); assert.equal(await y(), top); await shoot(); assert.equal(await y(), top); await key('Escape');
+  await ev('toEnd()'); await click('#pick'); await still(() => ev('scroller.scrollTop')); /* the end is reached smoothly */ await ev('(window.watched = $("grid").lastElementChild.dataset.id, 1)'); const y = () => ev('Math.round(cards.get(watched).getBoundingClientRect().top)'), top = await y(); await ev('($("grid").lastElementChild.firstElementChild.click(), 1)'); assert.equal(await ev('sel.size'), 1); assert.equal(await y(), top); /* then the bar uncovers it */ await until('cards.get(watched).getBoundingClientRect().bottom <= scroller.getBoundingClientRect().bottom'); const rest = await still(y); await shoot(); assert.equal(await still(y), rest); await key('Escape');
+});
+test('R takes again what is selected, not what was captured last', scan(3), async () => {
+  const [a, b, c] = await ids(), was = await ev('S.book.shots.map(s => s.id)'); await click(tick(1)); await key('r'); await until(`S.scanner.retake === '${a}'`); await key(' '); await until(`S.book.shots[0].id !== '${was[0]}' && ${idle}`); await order([a, b, c]); assert.deepEqual(await ev('S.book.shots.slice(1).map(s => s.id)'), was.slice(1));
+});
+test('pages that are left out or out of the book are told of by how many they are', scan(3), async () => {
+  const [a, b, c] = await ids(); await click(tick(1)); await click('#pHide'); await settled(); await click(tick(1)); await click(tick(3)); await ev(`askOrder(['${a}', '${b}'], r => r.length)()`); await settled(); await order([c, a, b]); assert.equal(await text('#toastMsg'), 'Moved. Now pages 3–4.');
+  await undo(); assert.equal(await text('#toastMsg'), 'Moved back. Now pages 1–2.'); await ev(`askOrder(['${a}'], r => r.length)()`); await settled(); assert.equal(await text('#toastMsg'), 'Moved: 2 pages.'); await undo(); assert.equal(await text('#toastMsg'), 'Moved back: 2 pages.'); await undo(); await shoot(); await undo(); await ev('(ways(), 1)'); assert.equal(await ev('$("redoBtn").title'), 'Redo: Captured: 2 pages');
+  // Its button goes when there is nothing to do again any more.
+  assert.equal(await text('#undo'), 'Redo'); await ev(`api('scanner/shoot', { book: bookId })`); await until(`S.book.shots.length === 4 && ${idle}`); assert.equal(await shown('#toast') && await text('#undo') === 'Redo', false);
+});
+test('the arrow keys reach the pages from wherever they mean nothing else', read(9), async () => {
+  const at = () => ev('nth(document.activeElement.dataset?.id)'); await key('ArrowRight'); assert.equal(await at(), 0); await key('ArrowRight'); await key('ArrowRight'); assert.equal(await at(), 2); await ev('(document.activeElement.blur(), 1)'); await key('ArrowLeft'); assert.equal(await at(), 2, 'it begins where one was'); await key('End'); assert.equal(await at(), 8);
+  // Not in a panel, nor in a field, nor where they move something else.
+  await click('#optsBtn'); await key('ArrowDown'); assert.equal(await at(), -1); await key('Escape'); await click('#title'); await key('ArrowLeft'); assert.equal(await active(), 'title'); await key('Escape');
 });
 test('what is selected follows its photo', scan(2), async () => {
   await ev('(shoot(), 1)'); await until('S.book.shots.at(-1).status === "queued"'); await key('a', mod); await until(`total === 6 && ${idle}`); assert.equal(await ev('sel.size'), 3);
-  await key('r'); await until('S.scanner.retake'); const old = await ev('S.book.shots.at(-1).id'); await key(' '); await until(`S.book.shots.at(-1).id !== '${old}' && ${idle}`); assert.equal(await ev('sel.size'), 3);
+  await key('r'); assert.equal(await text('#toastMsg'), 'Select only the one to retake.'); assert.equal(await ev('S.scanner.retake'), ''); await ev('(retake(S.book.shots.at(-1).page), 1)'); await until('S.scanner.retake'); const old = await ev('S.book.shots.at(-1).id'); await key(' '); await until(`S.book.shots.at(-1).id !== '${old}' && ${idle}`); assert.equal(await ev('sel.size'), 3);
 });
 test('leaving out, removing and moving can be undone, and what is undone is named and shown', read(9), async () => {
   const all = await ids(), hidden = () => ev('list.filter(x => x.p?.hidden).length'), down = () => ev('(scroller.scrollTop = scroller.scrollHeight, 1)').then(frames), first = () => ev(`visible('${all[1]}')`); await look(1000, 600);
-  await click(tick(3)); await click(pg(5), 8); await click('#pHide'); await until('list.filter(x => x.p?.hidden).length === 4'); assert.equal(await text('#toastMsg'), 'Left out of the export: pages 3–6.'); await down(); assert.equal(await first(), false);
-  assert.match(await ev('$("undoBtn").title'), /^Undo: Left out of the export: pages 3–6$/); await click('#undoBtn'); await until('!list.some(x => x.p?.hidden)'); assert.equal(await text('#toastMsg'), 'Undone: “Left out of the export: pages 3–6”'); assert.equal(await text('#undo'), 'Redo'); assert.equal(await first(), true); assert.equal(await ev('[...document.querySelectorAll(".shot.here")].map(c => nth(c.dataset.id)).join()'), '1,2'); await picture('undone-shown');
+  await click(tick(3)); await click(pg(5), 8); await click('#pHide'); await until('list.filter(x => x.p?.hidden).length === 4'); assert.equal(await text('#toastMsg'), 'Left out of the export: 4 pages.'); await down(); assert.equal(await first(), false);
+  assert.match(await ev('$("undoBtn").title'), /^Undo: Left out of the export: 4 pages$/); await click('#undoBtn'); await until('!list.some(x => x.p?.hidden)'); assert.equal(await text('#toastMsg'), 'Undone: “Left out of the export: 4 pages”'); assert.equal(await text('#undo'), 'Redo'); assert.equal(await first(), true); assert.equal(await ev('[...document.querySelectorAll(".shot.here")].map(c => nth(c.dataset.id)).join()'), '1,2'); await picture('undone-shown');
   await down(); await click('#redoBtn'); await until('list.filter(x => x.p?.hidden).length === 4'); assert.equal(await first(), true); await undo(); assert.equal(await hidden(), 0);
   // Long after the message is gone, one step after the other, and as fast as one presses.
   await click(tick(1)); await click('#pDel'); await order(all.slice(1)); await click(tick(1)); await click('#pHide'); await until('list.filter(x => x.p?.hidden).length === 2'); await ev('hush(), 1'); await click('#undoBtn'); await click('#undoBtn'); await settled(); await order(all); assert.equal(await hidden(), 0);
@@ -62,7 +83,7 @@ test('undo and redo bring back the very order, however pages were moved in betwe
 });
 test('an undo takes back what the message says, whatever the scanner does meanwhile, and forgets nothing', scan(3), async () => {
   const [a, b, c] = await ids(); await ev(`askRemove(['${b}'])()`); await ev('api("scanner/shoot", { book: bookId })'); await until(`S.book.shots.length === 3 && ${idle}`); const last = (await ids()).at(-1);
-  assert.match(await text('#toastMsg'), /^Removed: pages 3–4/); await click('#undo'); await settled(); await order([a, b, c, last]); await undo(); await order([a, b, c]);
+  assert.match(await text('#toastMsg'), /^Removed: 2 pages/); await click('#undo'); await settled(); await order([a, b, c, last]); await undo(); await order([a, b, c]);
   // What somebody has done since is the latest, also when the message has not come round to saying so.
   await ev(`(inTurn(askRemove(['${b}'])), inTurn(askRemove(['${c}'])), 1)`); await settled(); await order([a]); await undo(); await order([a, c]); await undo(); await order([a, b, c]);
   // What cannot be taken back right now can be later.
@@ -96,6 +117,10 @@ test('pages are moved behind a page by its number', read(9), async () => {
   await click(tick(1)); await click(tick(5)); await click('#pMove'); await type('18'); await key('Enter'); await until('/^Moved/.test($("toastMsg").textContent)'); await undo(); assert.equal(await text('#toastMsg'), 'Moved back. Now pages 1–2, 5–6.');
   await click(tick(3)); await click('#pMove'); await ev(`askRemove(['${a}'])()`); assert.equal(await text('#moverName'), 'Move pages 1–2');
 });
+test('what an undo took out is told of only once no redo brings it back', scan(2), async () => {
+  const all = await ids(); await shoot(); await undo(); assert.equal(await shown('#goneRow'), false); await redo(); await undo(); await click(tick(1)); await click('#pHide'); await settled(); assert.equal(await text('#goneN'), 'Removed: 2 pages');
+  await click('#goneBtn'); await click('#goneList button:not(.look)'); await settled(); assert.equal((await ids()).length, all.length + 1);
+});
 test('removed pages wait in a list, and are put back one by one or all at once', scan(4), async () => {
   const [a, b, c, d] = await ids(); await click(tick(3)); await key('Delete'); await order([a, c, d]); await shoot(); const last = (await ids()).at(-1); await ev('hush(), 1');
   await click('#goneBtn'); await until('$("goneList").querySelector("img").naturalWidth > 0'); assert.match(await text('#goneList'), /before pages 3–4/); await picture('removed'); await click('#goneList .look'); await until('/full$/.test($("goneList").querySelector("img").src) && $("goneList").querySelector("img").naturalWidth > 1500'); await picture('removed-large'); await click('#goneList .look');
@@ -117,7 +142,7 @@ test('the other button shows what can be done', scan(4), async () => {
   await click(tick(1)); await right(pg(5)); await click(item('Move…')); await until('$("mover").open'); await type('1'); await key('Enter'); await order([a, c, b, d]); assert.equal(await ev('sel.size'), 1, 'what is selected stays so'); await undo(); await key('Escape');
   // With the keys, and in the viewer, where a click beside it leaves the page open
   await toTile(1); await ev(`(cards.get(focusKey).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), 1)`); const at = () => ev('document.activeElement.textContent'); assert.equal(await at(), 'Open'); await key('ArrowUp'); assert.equal(await at(), 'Remove both pages'); await key('ArrowDown'); await key('Enter'); await until('$("viewer").open');
-  await right('#vMove figure'); assert.deepEqual((await items()).filter(m => !/fine/.test(m)), ['Retake', 'Insert pages before', 'Leave out of export', 'Move…', 'Remove both pages']); const w = await box('#vWrap'); await click([w.left + 20, w.top + 80]); await wait(60); assert.deepEqual(await ev('[$("menu").hidden, $("viewer").open]'), [true, true]); await click('#vMore'); assert.deepEqual((await items()).filter(m => !/fine/.test(m)), ['Retake', 'Insert pages before', 'Leave page 1 out of the export', 'Leave page 2 out of the export', 'Move…', 'Remove both pages']); await picture('viewer-menu'); await key('Escape'); await leave();
+  await right('#vMove figure'); assert.deepEqual((await items()).filter(m => !/fine/.test(m)), ['Retake', 'Insert pages before', 'Leave out of export', 'Move…', 'Remove both pages']); const w = await box('#vWrap'); await click([w.left + 20, w.top + 80]); await wait(60); assert.deepEqual(await ev('[$("menu").hidden, $("viewer").open]'), [true, true]); await click('#vMore'); assert.deepEqual((await items()).filter(m => !/fine/.test(m)), ['Insert pages before', 'Leave page 1 out of the export', 'Leave page 2 out of the export', 'Move…'], 'what has a button there is not said twice'); await picture('viewer-menu'); await key('Escape'); await leave();
   await right('#lastPages img'); assert.ok((await items()).includes('Open')); await key('Escape'); const low = await box('#scroll'); await right([low.left + low.width / 2, low.bottom - 8]); assert.deepEqual(await items(), ['Select all', 'Import photos']); await key('Escape');
   assert.deepEqual(await ev('["view", "title", "lastName"].map(i => $(i).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))'), [false, true, false]); // the browser's own menu is for text only
 });

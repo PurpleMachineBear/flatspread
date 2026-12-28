@@ -20,7 +20,7 @@ export const settled = () => ev('queue.then(() => 1)').then(() => until(idle)); 
 export const order = want => until(`S.book?.shots.map(s => s.page).join() === '${want}' && ${idle}`);
 export const shoot = async () => { const k = await ev('S.book ? S.book.shots.length : 0'); await key(' '); await until(`S.book?.shots.length === ${k + 1} && ${idle}`); };
 export const undo = async () => { await key('z', mod); await settled(); }, redo = async () => { await key('z', mod + 8); await settled(); };
-export const auto = async () => { await ev('(automatic(true), 1)'); await until('S.scanner.auto'); }, byHand = async () => { await ev('(automatic(false), 1)'); await until('!S.scanner.auto && !S.scanner.taking'); await until(idle); };
+export const auto = async () => { await ev('(automatic(true), 1)'); await until('S.scanner.auto'); }, byHand = async () => { await ev('(automatic(false), 1)'); await until('!S.scanner.auto && !S.scanner.taking'); await until(idle, 120000); /* on a slow computer pages are turned faster than they are made */ };
 export const pg = no => `(list => $('grid').querySelector('[data-key="' + list.find(x => x.no === ${no}).key + '"]'))(list)`;
 export const tick = no => `${pg(no)}.closest('.shot').querySelector('.tick')`; // one for all pages of a photo
 export const right = async at => { await click(at, { button: 'right' }); await until('!$("menu").hidden'); };

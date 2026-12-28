@@ -56,7 +56,7 @@ export async function click(at, more = {}) { const p = await spot(at); if (typeo
 export async function double(at) { const p = await spot(at); await click(p); soon(100); for (const t of ['Pressed', 'Released']) await mouse(t, p, { clickCount: 2 }); }
 export async function drag(from, to, more = {}) { const [a, b] = [await spot(from), await spot(to)]; moment(500); await mouse('Moved', a, { button: 'none' }); await mouse('Pressed', a, more); for (const f of [.2, .6, 1, 1.01]) { await mouse('Moved', a.map((v, i) => v + (b[i] - v) * Math.min(f, 1)), { ...more, buttons: 1 }); await frames(); } if (!more.stay) await mouse('Released', b, more); return [a, b]; }
 // A turn of the wheel over something, a push of its own unless less time than that has gone by
-export async function wheel(at, deltaY, { gap = 500, deltaX = 0, modifiers = 0 } = {}) { const [x, y] = await spot(at); await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers, timestamp: moment(gap) }); }
+export async function wheel(at, deltaY, { gap = 500, deltaX = 0, modifiers = 0 } = {}) { const [x, y] = await spot(at); await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY, modifiers, timestamp: (gap < 500 ? soon : moment)(gap) }); }
 export const look = async (width, height, dark = false) => { await Promise.all([send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }), send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] })]); await frames(); };
 async function launch() {
   const at = await start(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(home, 'browser')}`, '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], /ws:\/\/\S+/, browser);
@@ -84,7 +84,7 @@ export async function within(app, demo, from, what) {
     });
   } finally {
     windows.delete(w.session); if (w.context) await send('Target.disposeBrowserContext', { browserContextId: w.context }).catch(() => {});
-    clear(lib); await Promise.all(kids.map(k => new Promise(f => { k.removeAllListeners('exit'); if (k.exitCode !== null || k.signalCode) return f(); k.on('exit', f); k.kill(); })));
+    try { clear(lib); } finally { await Promise.all(kids.map(k => new Promise(f => { k.removeAllListeners('exit'); if (k.exitCode !== null || k.signalCode) return f(); k.on('exit', f); k.kill(); }))); }
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }

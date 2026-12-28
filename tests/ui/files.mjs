@@ -11,8 +11,8 @@ test('the pages that are selected are exported, or the whole book', read(3), asy
 });
 test('pages that are left out stay out, also of an export of selected ones', read(3), async w => {
   await click(`(${pg(2)}.querySelector('.leave'))`); await until('list[1].p.hidden'); assert.equal(await ev('list[0].p.hidden || $("viewer").open || sel.size > 0'), false); await picture('left-out');
-  await click(tick(1)); assert.equal(await text('#pickedN'), '2 selected, 1 of them left out of the export'); assert.deepEqual([await shown('#pHide'), await shown('#pShow')], [true, true]); await click('#pExport'); assert.match(await text('#exPicked'), /selected 1 page \(1 more left out of the export\)$/);
-  await click('input[value=pictures]'); await click('#exName'); await type('two: words'); await go(); assert.match(await text('#exFacts'), /^1 page/); assert.equal(await text('#exFile'), 'Folder “two- words”'); assert.deepEqual(readdirSync(join(w.lib, 'exports', 'two- words')), ['001.jpg']);
+  await click(tick(1)); assert.equal(await text('#pickedN'), '2 selected, 1 of them left out of the export'); assert.deepEqual([await shown('#pHide'), await shown('#pShow')], [true, false]); await click('#pExport'); assert.match(await text('#exPicked'), /selected 1 page \(1 more left out of the export\)$/);
+  await click('input[value=pictures]'); await click('#exName'); await type('two: words'); await click('input[value=all]'); assert.match(await text('#exWarn'), /1 page is left out of the export/); await click('input[value=picked]'); await go(); assert.match(await text('#exFacts'), /^1 page/); assert.equal(await text('#exFile'), 'Folder “two- words”'); assert.deepEqual(readdirSync(join(w.lib, 'exports', 'two- words')), ['001.jpg']);
 });
 test('a file gets the name that is shown, and goes where it says', read(3), async () => {
   const title = await ev('S.book.title'); await click('#export'); assert.equal(await name(), title); await click('input[value=small]'); assert.equal(await name(), title + ' (small)'); await click('input[value=full]'); assert.equal(await name(), title); assert.match(await text('#exDir'), /exports$/); assert.equal(await shown('#exChoose'), false);

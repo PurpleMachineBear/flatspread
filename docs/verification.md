@@ -19,7 +19,7 @@ in the table.
 | The next photo goes where somebody wanted it, and turned pages are captured only when somebody wants that and the book lies open where it goes on | two books, a retake, a place to insert at, and a photo on its way, without limit | the code of the app |
 | An order asked for by somebody who has not heard of the latest changes yet is still understood | 4 photos, every order, any of them taken again once or six times, one taken out | the code of the app |
 | What was decided about a page stays with it, however the photo is divided or turned; undo brings back what held | one photo with one or two pages | the code of the app |
-| The files of a page are there as long as somebody needs them, and gone afterwards | one photo; worker, text recognition, export and user, in every order of their steps | the threads are a model, written by hand; what they do to the book is the code of the app |
+| The files of a page are there as long as somebody needs them, and gone afterwards | one photo; worker, export and user, in every order of their steps; reading the text is left out | the threads are a model, written by hand; what they do to the book is the code of the app |
 | Only what somebody has seen is fine: whatever else turns out to be wrong with that page is told, and a jump of the numbers that was accepted is not told again, whichever pages beside it are left out, while the same jump elsewhere still is | every set of seven flaws seen first and found later, on either page or one over both, turned or not, after a restart as well; two gaps in a book of 9 pages, each page left out or not both times | the code of the app |
 | An export harms nothing in the folder it goes to, neither what was there nor what somebody else puts there at any moment; and if it fails, nothing of it stays behind | a file or a folder of pictures; under each of four names a file, a folder, a broken link or nothing; at each step something new, a failure, the end of the app, or both | the code of the app; that others do not write over what is there is taken for granted |
 | Pages missing from a book are told by the numbers printed on the others, whichever of these are left out of the export; and nothing is told where none is missing, or before enough was read | books of 14 and 16 pages, every choice of pages left out or not yet read; any block of pages missing from books of up to 200 | the code of the app |
@@ -50,11 +50,13 @@ and bring it back.
   if it had been done.
 - **The disk refuses.** From every step on it is full, or cannot be written to, or just that one step
   fails. What reports a failure has changed nothing; what was done holds, and is saved as soon as
-  that is possible, also if the book is thrown away; and if the app ends before, no photo is lost or doubled.
+  that is possible, also if the book is thrown away, and got back from the trash; and if the app ends before, no photo is lost or doubled.
 - **Another program changes the book** between two of these actions, at any place. What it wrote
   stays, whoever changes the book afterwards is told that it was not done, and no photo is lost. The app looks for that right before it writes a book. Between that
   look and the writing lies a moment, far less than a second, for which no system offers a remedy:
   what another program writes just then is lost.
+
+Pages that can be made again give way to photos and books where the disk is full.
 
 Here, too, precautions were taken away to see whether that is noticed, by hand: 11 of 12 were. Four of
 these only after the checks had been extended for them. All rules hold without the last one as well,

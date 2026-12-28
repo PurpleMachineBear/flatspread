@@ -1160,6 +1160,24 @@ fn the_disk_may_be_full_from_any_step() {
                 if e.view().get("first") != is.get("first") {
                     return tell(format!("thrown away as {is:?}, it is {:?}", e.view()));
                 }
+                // Or that happens at once, and there is room again only while it is away.
+                let mut e = start.copy();
+                fault::plan(Some((k, kind)));
+                way.iter().for_each(|w| drop(e.does(w)));
+                fault::over();
+                let (id, l) = (e.book("first").unwrap().id, e.lib.as_ref().unwrap());
+                let block = e.root.join(&id).join("book.json.tmp");
+                fs::create_dir(&block).unwrap();
+                l.discard(&id, false).ok().unwrap();
+                fs::remove_dir(&block).unwrap();
+                l.unbin(&id).ok().unwrap();
+                if l.unsaved() || l.trouble().is_some() {
+                    return tell(format!("got back, {:?} stays", l.trouble()));
+                }
+                e.again();
+                if e.view().get("first") != is.get("first") {
+                    return tell(format!("got back as {is:?}, it is {:?}", e.view()));
+                }
             }
         }
         Ok(n)

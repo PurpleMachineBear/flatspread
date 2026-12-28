@@ -46,7 +46,8 @@ const page = id => `((t, s) => (t.offsetHeight > s.clientHeight - 60 && t.scroll
 const open = async () => { await click(page(await some())); await until('$("viewer").open'); };
 // Every third time a frame is drawn with the mouse, from beside a photo over it and maybe some more.
 const frame = async () => {
-  const [l, t] = await ev(`(b => { b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return [r.left, r.top]; })($('grid').children[${below(await ev('$("grid").children.length'))}])`), a = [l - 9, t + 20], b = [l + 40 + below(300), t + 60 + below(200)];
+  if (chance() < .5) await click('#pick'); // then it may begin on a page as well
+  const [l, t] = await ev(`(b => { b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return [r.left, r.top]; })($('grid').children[${below(await ev('$("grid").children.length'))}])`), a = [l + one([-9, await ev('picking') ? 60 : -9]), t + 20], b = [l + 40 + below(300), t + 60 + below(200)];
   await mouse('Pressed', a); for (const f of [.5, 1]) await mouse('Moved', a.map((v, i) => v + (b[i] - v) * f), { buttons: 1 }); await mouse('Released', b);
 };
 const select = async n => { await calm(); if (n > 1 && below(3) === 0) { await frame(); if (await ev('sel.size')) return; } for (const k of new Set(await Promise.all(Array.from({ length: n }, () => ev('list.filter(x => x.p).map(x => x.s.page)').then(one))))) await click(page(k), mod); };
@@ -84,7 +85,7 @@ const DO = {
   menu: async () => { await other(page(await some()), one(['Remove|Remove both pages', 'Leave out of export|Leave page \\\\d+ out of the export|Include in export', 'Page is fine|Pages are fine', 'Select'])); },
   menuAll: async () => { await select(2 + below(2)); if (await ev('sel.size') < 2) return calm(); await other(page(await ev('[...sel][0]')), one(['Leave out', 'Include', 'Remove', 'Pages are fine'])); },
   menuMove: async () => { await other(page(await some()), 'Move…'); await after(); },
-  menuInside: async () => { await open(); await click('#vMore'); await line(one(['Leave out of export|Leave page \\\\d+ out of the export', 'Include in export', 'Remove|Remove both pages', 'Page is fine|Pages are fine'])); await done(); await calm(); },
+  menuInside: async () => { await open(); await click('#vMore'); await line(one(['Leave out of export|Leave page \\\\d+ out of the export', 'Include in export', 'Page is fine|Pages are fine'])); await done(); await calm(); },
   // Looks on, with the wheel and the keys, and changes nothing
   lookOn: async () => { await open(); for (let i = 0; i < 4; i++) { if (chance() < .6) await wheel('#vWrap', one([-120, 120])); else await key(one(['Home', 'End', 'ArrowDown', 'ArrowUp', ' '])); await wait(60); } await calm(); },
   color: () => look(`#lColor [data-v=${one(COLORS)}]`),

@@ -555,7 +555,8 @@ impl Book {
         let out = removed.into_iter().enumerate().filter_map(|(turn, j)| {
             let mut f = Fields::new(j);
             let at = f.has("at").then(|| f.int("at"));
-            Some((at, Shot { gone: Some(Gone { turn, undone: f.bool("undone") }), ..Shot::read(f.take("shot")?)? }))
+            let beside = ["after", "before"].map(|k| f.str(k));
+            Some((at, beside, Shot { gone: Some(Gone { turn, undone: f.bool("undone") }), ..Shot::read(f.take("shot")?)? }))
         });
         let (there, mut out) = (there.into_iter(), out.collect::<Vec<_>>());
         let mut seen: HashSet<String> = HashSet::new();
@@ -568,10 +569,18 @@ impl Book {
             Some(Arc::new(s))
         };
         self.shots = there.filter_map(&mut own).collect();
-        out.sort_by_key(|o| o.0);
-        for (at, s) in out {
+        // Earlier versions noted what was beside it when it was taken out, and `at` counted only what
+        // was still there: so it goes back from the last to the first. Now `at` is its place among all.
+        if out.iter().any(|(_, beside, _)| beside.iter().any(|b| !b.is_empty())) {
+            out.reverse();
+            out.iter_mut().for_each(|o| o.0 = None);
+        } else {
+            out.sort_by_key(|o| o.0);
+        }
+        for (at, [after, before], s) in out {
             // Names start with the time, so without a place this is where it was at first.
-            let at = at.map_or_else(|| self.shots.iter().rposition(|o| o.id < s.id).map_or(0, |i| i + 1), |at| at.max(0) as usize);
+            let by_time = || self.shots.iter().rposition(|o| o.id < s.id).map_or(0, |i| i + 1);
+            let at = at.map(|at| at.max(0) as usize).or_else(|| self.page(&after).map(|i| i + 1)).or_else(|| self.page(&before)).unwrap_or_else(by_time);
             if let Some(s) = own(s) {
                 self.shots.insert(at.min(self.shots.len()), s);
             }
