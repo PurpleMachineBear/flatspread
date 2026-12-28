@@ -23,7 +23,7 @@ test('what is in view stays there when the window or the book changes', scan(9),
   const here = await ev('bookId'), top = () => ev('(b => [b[0].dataset.id, b[1] - scroller.getBoundingClientRect().top])(fixed(inView(true)))'); await look(1000, 700); await ev('(resize(220), 1)'); await still(top); await wait(400); await ev('(scroller.scrollTop = scroller.scrollHeight / 3, 1)'); await until('!follow'); const [id] = await still(top);
   for (const [w, h] of [[1700, 700], [900, 600], [1100, 900], [1000, 700]]) { await look(w, h); await until('!resizing()'); await still(top); assert.ok(await ev(`(r => r.bottom > scroller.getBoundingClientRect().top - 2 && r.top < innerHeight)(cards.get('${id}').getBoundingClientRect())`), `${w} × ${h}`); }
   // Another book, and back: also there, and at the end if one was there
-  const was = await still(top), side = await newBook('Beside'); await openBook(here); const now = await still(top); assert.equal(now[0], was[0]); assert.ok(Math.abs(now[1] - was[1]) < 9, String([now, was])); assert.equal(await ev('follow'), false);
+  const was = await still(top), side = await newBook('Beside'); await openBook(here); const now = await still(top); assert.equal(now[0], was[0]); assert.ok(Math.abs(now[1] - was[1]) < 2, String([now, was])); assert.equal(await ev('follow'), false);
   await ev('(toEnd(), 1)'); await still(top); await openBook(side); await openBook(here); await until('follow && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2');
 });
 test('everything keeps its place beside the pages, and all fits, however narrow that is', scan(5), async () => {

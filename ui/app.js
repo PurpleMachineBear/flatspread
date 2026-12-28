@@ -1305,6 +1305,7 @@ $('title').onkeydown = e => { if (e.key === 'Escape') e.target.value = S.book.ti
 // Where one was in a book, unless that was its end: there one goes on
 // Where one was in each book when it was left, unless that was the end, where new pages come
 const goBack = on => {
+  fill(); // the bar that scrolls has come or gone with the other pages, and takes some of the width
   const p = leftAt.get(bookId), c = p && !narrow.matches && cards.get(p.id);
   if (c) { scroller.scrollTop += c.getBoundingClientRect().top - scroller.getBoundingClientRect().top - p.y; follow = false; noteScroll(); noteSpot(); pill(); }
   else if (on && !narrow.matches) toEnd(); else { scroller.scrollTop = 0; pill(); }
