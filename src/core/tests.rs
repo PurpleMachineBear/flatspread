@@ -93,6 +93,7 @@ struct Scene {
     tilt: f64,
     cot: bool,
     finger: (f64, f64), // centre, as fractions of width and height
+    ghost: bool,        // blank paper is where the finger would be
     focal: f64,
     desk: [f64; 3],
     light: f64, // exposure
@@ -114,7 +115,7 @@ impl Scene {
         }
         let (pw, ph) = (f * 0.36, f * 0.5);
         let page = [1, 2].map(|s| pseudo_page(pw as usize, ph as usize, s));
-        Scene { w, h: w * 3 / 4, arc, z, pw, ph, page, tilt: 0.012, cot: false, finger: (0.135, 0.60), focal: FOCAL_RATIO, desk: [18.0, 18.0, 20.0], light: 1.0, down: 0.0, warp: 0.0 }
+        Scene { w, h: w * 3 / 4, arc, z, pw, ph, page, tilt: 0.012, cot: false, finger: (0.135, 0.60), ghost: false, focal: FOCAL_RATIO, desk: [18.0, 18.0, 20.0], light: 1.0, down: 0.0, warp: 0.0 }
     }
 
     /// Maps a source pixel to flat page coordinates.
@@ -161,7 +162,7 @@ impl Scene {
                     let lamp = (0.72 + 0.28 * (2.6 * fx / w + 0.3).sin()) * (0.85 + 0.15 * fy / self.h as f64);
                     let mut c = self.desk.map(|c| c * if c > 100.0 { lamp } else { 1.0 });
                     if self.on_page(a, b) {
-                        let p = self.ink(side, a, b);
+                        let p = if self.ghost && self.under_finger(fx, fy) < 1.0 { &[236; 3] } else { self.ink(side, a, b) };
                         let l = lamp * (1.0 - 0.5 * (-a / (0.012 * w)).exp());
                         c = [p[0] as f64 * l, p[1] as f64 * l * 0.97, p[2] as f64 * l * 0.92];
                     }
@@ -407,6 +408,35 @@ fn covered_text_is_always_flagged() {
         }
     }
     assert!(flagged >= 5 && extra <= 6, "warnings are not useful: {flagged}, extra {extra}");
+}
+
+/// Lettering that is seen beside a finger stays, or the page says that some is missing.
+#[test]
+fn what_is_seen_beside_a_finger_is_not_lost_unsaid() {
+    let mut r = Rand(7);
+    let mut lost = Vec::new();
+    for i in 0..60 {
+        let mut s = Scene::new(3000);
+        s.page[0] = pseudo_page(s.pw as usize, s.ph as usize, 2 * i + 21);
+        s.tilt = 0.012 * (r.unit() - 0.5);
+        // Its tip ends where the lines begin, a little before or behind.
+        s.finger = (0.118 + 0.03 * r.unit(), 0.22 + 0.55 * r.unit());
+        let page = |m: &Img| {
+            let p = run(m).swap_remove(0);
+            let (pix, w, h) = jpeg::decode(&p.jpeg, 1).unwrap();
+            (pix, w, h, p.covered)
+        };
+        let (pix, w, h, covered) = page(&s.shoot(true));
+        s.ghost = true;
+        let (seen, w0, h0, _) = page(&s.shoot(false));
+        assert!(w.abs_diff(w0) < 12 && h.abs_diff(h0) < 12);
+        let near = |d: usize, n: usize| d.saturating_sub(6)..(d + 7).min(n);
+        let gone = (0..h.min(h0)).flat_map(|y| (0..w.min(w0)).map(move |x| (x, y))).filter(|&(x, y)| seen[(y * w0 + x) * 3] < 100 && near(y, h).all(|y| near(x, w).all(|x| pix[(y * w + x) * 3] > 200))).count();
+        if gone > 8 && !covered {
+            lost.push((s.finger, gone));
+        }
+    }
+    assert!(lost.is_empty(), "print is gone beside the finger at {lost:?}");
 }
 
 /// A photo of a curved book and its laser image, as JPEGs.

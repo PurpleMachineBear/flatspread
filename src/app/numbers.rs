@@ -32,18 +32,21 @@ pub fn printed(lines: &[Line], h: f64) -> Vec<i64> {
     out
 }
 
-/// Pages in their order: whether each is left out of the export, and the numbers seen on it.
+/// Pages in their order: whether each is left out of the export, and the numbers seen on it, or
+/// nothing if it is still to be read. What lies between two pages is told when all of it was read,
+/// or else it would be told of the wrong page first.
 ///
 /// If no page is missing, all numbers are ahead of the place in the book by the same amount.
 /// The most likely amount for every page is found by following all of them through the book,
 /// where a change of the amount costs more than two pages that do not fit. Two in a row that
 /// agree are no accident, though: they are worth the way there and back, as when one photo is in
 /// the wrong place.
-pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
+pub fn gaps(pages: &[(bool, Option<Vec<i64>>)]) -> Vec<Gap> {
+    let seen = |i: usize| pages[i].1.as_deref().unwrap_or_default();
     const CHANGE: i32 = 5; // in halves of a page
     const PAIR: i32 = 7;
     const FAR: i64 = 40; // further on, it is another part of the book, or another book
-    let mut amounts: Vec<i64> = pages.iter().enumerate().flat_map(|(i, p)| p.1.iter().map(move |n| n - i as i64)).collect();
+    let mut amounts: Vec<i64> = pages.iter().enumerate().flat_map(|(i, p)| p.1.iter().flatten().map(move |n| n - i as i64)).collect();
     amounts.sort_unstable();
     // One page alone proves nothing.
     let amounts: Vec<i64> = amounts.chunk_by(|a, b| a == b).filter(|c| c.len() > 1).map(|c| c[0]).collect();
@@ -53,7 +56,7 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
     let mut score = vec![0; amounts.len()];
     let mut from: Vec<Vec<usize>> = Vec::with_capacity(pages.len());
     let best = |s: &[i32]| (0..s.len()).rev().max_by_key(|&k| s[k]).unwrap();
-    for (i, p) in pages.iter().enumerate() {
+    for i in 0..pages.len() {
         let top = best(&score);
         let jump = score[top] - CHANGE;
         let mut back: Vec<usize> = (0..amounts.len()).collect();
@@ -62,9 +65,9 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
                 (score[k], back[k]) = (jump, top);
             }
         }
-        for n in &p.1 {
+        for n in seen(i) {
             if let Ok(k) = amounts.binary_search(&(n - i as i64)) {
-                score[k] += if i > 0 && back[k] == k && pages[i - 1].1.contains(&(n - 1)) { 2 + PAIR } else { 2 };
+                score[k] += if i > 0 && back[k] == k && seen(i - 1).contains(&(n - 1)) { 2 + PAIR } else { 2 };
             }
         }
         from.push(back);
@@ -73,7 +76,7 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
     for i in (1..pages.len()).rev() {
         way[i - 1] = from[i][way[i]];
     }
-    let fits: Vec<(usize, i64)> = (0..pages.len()).map(|i| (i, i as i64 + amounts[way[i]])).filter(|(i, n)| !pages[*i].0 && pages[*i].1.contains(n)).collect();
+    let fits: Vec<(usize, i64)> = (0..pages.len()).map(|i| (i, i as i64 + amounts[way[i]])).filter(|(i, n)| !pages[*i].0 && seen(*i).contains(n)).collect();
     let mut out = Vec::new();
     for (k, w) in fits.windows(2).enumerate() {
         let ((i, a), (j, b)) = (w[0], w[1]);
@@ -83,8 +86,14 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
         // Two pages that agree on either side make it certain.
         let sure = k > 0 && fits[k - 1].1 - fits[k - 1].0 as i64 == a - i as i64 && fits.get(k + 2).is_some_and(|c| c.1 - c.0 as i64 == b - j as i64);
         // An extra page between them has no number, like a plate.
-        if sure && (b <= a || b - a > (j - i) as i64) && (a - FAR..=a + FAR).contains(&b) {
-            out.push(Gap { at: j, from: a, to: b });
+        if sure && pages[i..j].iter().all(|p| p.1.is_some()) && (b <= a || b - a > (j - i) as i64) && (a - FAR..=a + FAR).contains(&b) {
+            // A single page between them that shows one of the numbers before it is there twice.
+            let again = (i + 1..j).filter(|&m| !pages[m].0).find_map(|m| Some((m, fits[..=k].iter().rev().map(|f| f.1).find(|n| seen(m).contains(n))?)));
+            let from = again.map_or(a, |(at, to)| {
+                out.push(Gap { at, from: a, to });
+                to
+            });
+            out.push(Gap { at: j, from, to: b });
         }
     }
     out
@@ -94,8 +103,8 @@ pub fn gaps(pages: &[(bool, Vec<i64>)]) -> Vec<Gap> {
 mod tests {
     use super::*;
 
-    fn book(n: impl IntoIterator<Item = i64>) -> Vec<(bool, Vec<i64>)> {
-        n.into_iter().map(|n| (false, if n > 0 { vec![n] } else { vec![] })).collect()
+    fn book(n: impl IntoIterator<Item = i64>) -> Vec<(bool, Option<Vec<i64>>)> {
+        n.into_iter().map(|n| (false, Some(if n > 0 { vec![n] } else { vec![] }))).collect()
     }
 
     #[test]
@@ -116,8 +125,8 @@ mod tests {
         assert_eq!(gaps(&book((1..=20).chain(19..40))), gap(20, 20, 19));
         // Pages without a number, or with a wrong one, change nothing.
         let mut b = book((1..=20).chain([0, 0, 0]).chain(24..40));
-        (b[7].1, b[8].1, b[30].1) = (vec![88], vec![], vec![3, 2024]);
-        b.iter_mut().for_each(|p| p.1.push(2024));
+        (b[7].1, b[8].1, b[30].1) = (Some(vec![88]), Some(vec![]), Some(vec![3, 2024]));
+        b.iter_mut().for_each(|p| p.1.as_mut().unwrap().push(2024));
         assert_eq!(gaps(&b), []);
         b.drain(20..22);
         assert_eq!(gaps(&b), gap(21, 20, 24));
@@ -125,10 +134,24 @@ mod tests {
         assert_eq!(gaps(&book((1..=20).chain(23..40).chain([21, 22]))).last(), gap(37, 39, 21).last());
         assert_eq!(gaps(&book([10, 11, 8, 9, 12, 13])), some(&[(2, 11, 8), (4, 9, 12)]));
         assert_eq!(gaps(&book((1..=8).chain([11, 12, 9, 10]).chain(13..30))), some(&[(8, 8, 11), (10, 12, 9), (12, 10, 13)]));
+        // Two mistakes in a row: 10 and 11 taken twice, the first of them blurred, and then 8 and 9
+        assert_eq!(gaps(&book([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 11, 8, 9])), some(&[(11, 13, 11), (12, 11, 8)]));
         // Another chapter that counts from one, or another book, is no gap.
         assert_eq!(gaps(&book((101..160).chain(1..20))), []);
         assert_eq!(gaps(&book([5, 9])), []);
         assert_eq!(gaps(&[]), []);
+    }
+
+    /// While pages are still read, in whatever order, nothing is told that is not so in the end.
+    #[test]
+    fn nothing_is_told_too_early() {
+        for all in [book((1..=8).chain(13..=20)), book((1..=8).chain([11, 12, 9, 10]).chain(13..20)), book(1..=16)] {
+            let end = gaps(&all);
+            for some in 0..1u32 << all.len() {
+                let b: Vec<_> = all.iter().enumerate().map(|(i, p)| (false, p.1.clone().filter(|_| some >> i & 1 == 1))).collect();
+                assert!(gaps(&b).iter().all(|g| end.contains(g)), "{:?} is told of {b:?}, not {end:?}", gaps(&b));
+            }
+        }
     }
 
     #[test]

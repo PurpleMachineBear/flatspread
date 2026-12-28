@@ -4,11 +4,17 @@
 //! code of the app itself, not by a model of it. What bounds them is the number of photos and of
 //! steps to undo, which is small. docs/verification.md says how far each goes.
 
-use super::book::{carry, decide, dress, Book, Looks, PageInfo, Shot, Status};
-use super::library::unused;
+use super::book::{carry, decide, dress, Book, Looks, PageInfo, Place, Shot, Status};
+use super::library::{unused, Library};
+use super::Fail;
 use crate::core::{pipeline::ColorMode, Options};
+use crate::sys::fault::{self, Kind};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// Visits everything that can be reached from `first`. `next` lists what can be done in a state and
 /// what comes of it, and `rule` says what is wrong with a state. Returns how many there are, or
@@ -35,6 +41,41 @@ fn everywhere<S: Clone, K: Eq + Hash>(first: S, key: impl Fn(&S) -> K, next: imp
     println!("{} states", seen.len());
     seen.len()
 }
+
+/// Long ways picked at random, always the same ones, for what takes more steps than can all be tried.
+/// Undo and redo come many at a time, as when somebody holds the keys. A sample proves nothing.
+fn far<S: Clone>(first: S, next: impl Fn(&S) -> Vec<(String, S)>, rule: impl Fn(&S) -> Result<(), String>) {
+    let mut seed = 1u64;
+    let mut below = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % n
+    };
+    for _ in 0..FAR {
+        let (mut s, mut way, mut turn) = (first.clone(), Vec::new(), ("", 0));
+        while way.len() < 60 {
+            let mut all = next(&s);
+            if turn.1 == 0 {
+                turn = [("", 1 + below(8)), ("undo", 1 + below(12)), ("redo", 1 + below(12))][below(3)];
+            }
+            turn.1 -= 1;
+            let some: Vec<usize> = (0..all.len()).filter(|&i| if turn.0.is_empty() { all[i].0 != "undo" && all[i].0 != "redo" } else { all[i].0 == turn.0 }).collect();
+            if some.is_empty() {
+                turn.1 = 0;
+                if all.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            let (what, t) = all.swap_remove(some[below(some.len())]);
+            way.push(what);
+            if let Err(e) = rule(&t) {
+                panic!("{e}\nafter: {}", way.join(", "));
+            }
+            s = t;
+        }
+    }
+}
+const FAR: usize = 20_000;
 
 /// Panics with the shortest way to a state that breaks a rule. There has to be one.
 fn shortest<S>(first: S, sums: impl Fn(&S) -> [u64; 2], next: impl Fn(&S) -> Vec<(String, S)>, rule: impl Fn(&S) -> Result<(), String>) -> ! {
@@ -78,56 +119,92 @@ fn book(n: usize) -> Book {
 fn ids<'a>(v: impl IntoIterator<Item = &'a Shot>) -> String {
     v.into_iter().map(|s| s.id.as_str()).collect()
 }
-type Key = (String, Vec<(usize, String, String, String, bool)>);
+type Key = (String, Vec<(usize, String, bool)>);
 fn key(b: &Book) -> Key {
-    (ids(&b.shots), b.removed.iter().map(|r| (r.at, r.after.clone(), r.before.clone(), r.shot.id.clone(), r.undone)).collect())
+    (ids(&b.shots), b.removed.iter().map(|r| (r.place, r.shot.id.clone(), r.undone)).collect())
 }
 
-/// Pages are taken out and put back in any order, and moved in between.
+/// Pages come, are taken out and put back in any order, and moved in between.
 ///
 /// * No photo is lost, and none is there twice.
+/// * A new one is behind all others, also behind those that were taken out before it came.
 /// * Taking one out, or putting one back, changes nothing about the order of all the others,
-///   whether they are in the book or not. So however many go, whatever is put back when, they come
-///   back to where they were.
+///   whether they are in the book or not. Nor does moving one to another book. So however many
+///   go, whatever is put back when, they come back to where they were.
 #[test]
 fn removed_pages_always_come_back_to_their_place() {
-    let photos = 4;
-    let all = ids(&book(photos).shots);
-    let next = |b: &Book| {
+    let count = |(b, other): &(Book, Book)| b.shots.len() + b.removed.len() + other.shots.len();
+    let next = |(b, other): &(Book, Book)| {
         let mut v = Vec::new();
+        let n = count(&(b.clone(), other.clone()));
+        if n < 5 {
+            let mut t = b.clone();
+            t.enter(book(n + 1).shots.remove(n), Place::End);
+            v.push(("a new one".into(), (t, other.clone())));
+        }
         for i in 0..b.shots.len() {
             let mut t = b.clone();
             t.take_out(i, false);
-            v.push((format!("take {} out", b.shots[i].id), t));
+            v.push((format!("take {} out", b.shots[i].id), (t, other.clone())));
+            let (mut t, mut o) = (b.clone(), other.clone());
+            assert!(carry(&mut t, &mut o, &b.shots[i..=i], &[]));
+            v.push((format!("move {} to the other book", b.shots[i].id), (t, o)));
         }
         for k in 0..b.removed.len() {
             let mut t = b.clone();
-            t.put_back(k, &[]);
-            v.push((format!("put {} back", b.removed[k].shot.id), t));
+            t.put_back(k);
+            v.push((format!("put {} back", b.removed[k].shot.id), (t, other.clone())));
         }
         for i in 1..b.shots.len() {
             let mut t = b.clone();
             t.shots.swap(i - 1, i);
-            v.push((format!("swap {} and {}", b.shots[i - 1].id, b.shots[i].id), t));
+            v.push((format!("swap {} and {}", b.shots[i - 1].id, b.shots[i].id), (t, other.clone())));
         }
         v
     };
-    let rule = |b: &Book| {
-        let mut there: Vec<char> = (ids(&b.shots) + &ids(b.removed.iter().map(|r| &r.shot))).chars().collect();
+    let rule = |s: &(Book, Book)| {
+        let (b, other) = s;
+        let mut there: Vec<char> = (ids(&b.shots) + &ids(b.removed.iter().map(|r| &r.shot)) + &ids(&other.shots)).chars().collect();
         there.sort();
-        if there.into_iter().collect::<String>() != all {
+        if there.into_iter().collect::<String>() != ids(&book(count(s)).shots) {
             return Err(format!("not every photo is there once: {:?}", key(b)));
         }
-        let order = |b: &Book| ids(b.whole().iter().map(|a| a.1));
-        for (what, t) in next(b).into_iter().filter(|n| !n.0.starts_with("swap")) {
-            if order(b) != order(&t) {
+        let order = |b: &Book| b.order().concat();
+        for (what, (t, o)) in next(s).into_iter().filter(|n| !n.0.starts_with("swap")) {
+            let new = if what == "a new one" { ids(&book(count(s) + 1).shots).split_off(count(s)) } else { String::new() };
+            if order(b).replace(|c| ids(&o.shots).contains(c), "") + &new != order(&t) {
                 return Err(format!("{:?} has the order {}, but {what} makes it {}", key(b), order(b), order(&t)));
             }
         }
         Ok(())
     };
-    let n = everywhere(book(photos), key, next, rule);
+    let n = everywhere((book(3), book(0)), |(b, o)| (key(b), ids(&o.shots)), next, rule);
     assert!(n > 500, "only {n} states");
+}
+
+/// An order may be asked for by somebody who has not heard yet that a photo was taken again, or
+/// that one came or went. Every page is where they saw it then, and only what is new comes last.
+#[test]
+fn an_order_that_comes_late_is_still_understood() {
+    let n = 4;
+    let orders = (0..n).fold(vec![String::new()], |v, _| v.iter().flat_map(|s| ids(&book(n).shots).chars().filter(|c| !s.contains(*c)).map(|c| format!("{s}{c}")).collect::<Vec<_>>()).collect());
+    assert_eq!(orders.len(), 24);
+    for order in &orders {
+        for (again, went) in (0..1 << n).flat_map(|a| (0..=n).map(move |w| (a, w))) {
+            let mut b = book(n);
+            for i in (0..n).filter(|i| again >> i & 1 == 1) {
+                let id = b.shots[i].id.clone();
+                b.enter(shot(&format!("{id}'")), Place::Of(&id));
+            }
+            b.enter(shot("new"), Place::End);
+            if went < n {
+                b.take_out(went, false);
+            }
+            b.arrange(&order.chars().map(String::from).collect::<Vec<_>>());
+            let want = |all: bool| order.chars().map(|c| (c as usize - 'a' as usize, c)).filter(|(i, _)| all || *i != went).map(|(i, c)| if again >> i & 1 == 1 { format!("{c}'") } else { c.to_string() }).collect::<String>() + "new";
+            assert_eq!((ids(&b.shots), b.order().concat()), (want(false), want(true)), "asked for {order}, with {again:b} taken again and {went} gone");
+        }
+    }
 }
 
 /// What was decided about a page stays with it, however the photo is divided, turned or read. An
@@ -203,9 +280,11 @@ fn marks_always_stay_with_their_page() {
 }
 
 /// Whatever is done, undo brings back exactly the order there was before, and redo exactly the one
-/// there was after it, all the way back and forth.
+/// there was after it, all the way back and forth. That holds for the pages in both books as well
+/// as for the places to which those would come back that were taken out.
 ///
-/// As in the interface, both hand over the order they want, and something new ends a redo.
+/// As in the interface, pages that are moved, or come back from the other book, are told the order
+/// there was, and something new ends a redo. All others have to know their place by themselves.
 ///
 /// A book that was started for these photos can be taken away again as soon as they are all undone,
 /// but never while it is the only place where a page is that somebody has removed.
@@ -217,69 +296,84 @@ fn undo_and_redo_return_to_the_very_order() {
         Went(String),
         Back(String, bool), // and whether an undo had taken it out
         Moved,
+        Sent(String), // to the other book
     }
     #[derive(Clone, PartialEq, Eq, Hash)]
     struct Step {
         did: Did,
-        was: String,
-        is: String,
+        at: usize, // in which book
+        was: [String; 2],
+        is: [String; 2],
     }
     #[derive(Clone)]
     struct S {
-        book: Book,
+        books: [Book; 2],
         done: Vec<Step>,
         undone: Vec<Step>,
         made: u8,
     }
-    let deep = deep(); // steps that are remembered
     let gone = |b: &Book, id: &str| b.removed.iter().position(|r| r.shot.id == id).unwrap();
     let order = |to: &str| to.chars().map(String::from).collect::<Vec<_>>();
-    let put = |b: &mut Book, to: &str| b.shots.sort_by_key(|s| to.find(&s.id).unwrap_or(usize::MAX));
-    let next = |s: &S| {
+    let orders = |s: &S| [0, 1].map(|k| s.books[k].order().concat());
+    let send = |s: &mut S, from: usize, id: &str, to: &str| {
+        let [a, b] = &mut s.books;
+        let (a, b) = if from == 0 { (a, b) } else { (b, a) };
+        let seen = [a.shot(id).unwrap().clone()];
+        assert!(carry(a, b, &seen, &order(to)));
+        a.arrived(|_| true);
+    };
+    // So many steps are remembered, and so many photos are taken.
+    let next = |s: &S, deep: usize, photos: u8| {
         let mut v = Vec::new();
-        let is = ids(&s.book.shots);
-        if s.done.len() < deep {
+        let all = orders(s);
+        for (at, b) in s.books.iter().enumerate().filter(|_| s.done.len() < deep) {
+            let is = ids(&b.shots);
             let mut step = |what: String, did: Did, f: &dyn Fn(&mut S)| {
                 let mut t = s.clone();
                 f(&mut t);
                 t.undone.clear();
-                t.done.push(Step { did, was: is.clone(), is: ids(&t.book.shots) });
-                v.push((what, t));
+                t.done.push(Step { did, at, was: all.clone(), is: orders(&t) });
+                v.push((if at == 0 { what } else { what + " in the other book" }, t));
             };
-            if s.made < 4 {
+            if s.made < photos {
                 let id = ((b'a' + s.made) as char).to_string();
                 step(format!("{id} comes"), Did::Came(id.clone()), &|t| {
-                    t.book.shots.push(shot(&id));
+                    t.books[at].enter(shot(&id), Place::End);
                     t.made += 1;
                 });
             }
-            for (i, x) in s.book.shots.iter().enumerate() {
-                step(format!("{} goes", x.id), Did::Went(x.id.clone()), &|t| drop(t.book.take_out(i, false)));
+            for (i, x) in b.shots.iter().enumerate() {
+                step(format!("{} goes", x.id), Did::Went(x.id.clone()), &|t| drop(t.books[at].take_out(i, false)));
+                step(format!("{} is sent away", x.id), Did::Sent(x.id.clone()), &|t| send(t, at, &x.id, ""));
+                let rest = is.replace(&x.id, "");
                 if i > 0 {
-                    step(format!("{} to the front", x.id), Did::Moved, &|t| t.book.shots[..=i].rotate_right(1));
+                    step(format!("{} to the front", x.id), Did::Moved, &|t| t.books[at].arrange(&order(&format!("{}{rest}", x.id))));
                 }
                 if i > 0 && i + 1 < is.len() {
-                    step(format!("{} to the end", x.id), Did::Moved, &|t| t.book.shots[i..].rotate_left(1));
+                    step(format!("{} to the end", x.id), Did::Moved, &|t| t.books[at].arrange(&order(&format!("{rest}{}", x.id))));
                 }
             }
-            for (k, r) in s.book.removed.iter().enumerate().filter(|(_, r)| !s.undone.iter().any(|u| u.did == Did::Came(r.shot.id.clone()))) {
+            for (k, r) in b.removed.iter().enumerate().filter(|(_, r)| !s.undone.iter().any(|u| u.did == Did::Came(r.shot.id.clone()))) {
                 step(format!("{} back from the list", r.shot.id), Did::Back(r.shot.id.clone(), r.undone), &|t| {
-                    t.book.put_back(k, &[]);
+                    t.books[at].put_back(k);
                 });
             }
         }
         let mut turn = |what: &str, back: bool| {
             let mut t = s.clone();
-            let Some(x) = (if back { t.done.pop() } else { t.undone.pop() }) else { return };
-            let to = if back { &x.was } else { &x.is };
+            let Some(mut x) = (if back { t.done.pop() } else { t.undone.pop() }) else { return };
+            // Where it is to come back to later on is as it was just before.
+            *(if back { &mut x.is } else { &mut x.was }) = all.clone();
+            let (at, to) = (x.at, if back { &x.was } else { &x.is });
+            let b = &mut t.books[at];
             match (&x.did, back) {
-                (Did::Came(id), true) => drop(t.book.take_out(t.book.find(id).unwrap(), true)),
-                (Did::Back(id, undone), true) => drop(t.book.take_out(t.book.find(id).unwrap(), *undone)),
-                (Did::Went(id), false) => drop(t.book.take_out(t.book.find(id).unwrap(), false)),
-                (Did::Came(id) | Did::Back(id, _), false) | (Did::Went(id), true) => {
-                    t.book.put_back(gone(&t.book, id), &order(to));
-                }
-                (Did::Moved, _) => put(&mut t.book, to),
+                (Did::Came(id), true) => drop(b.take_out(b.find(id).unwrap(), true)),
+                (Did::Back(id, undone), true) => drop(b.take_out(b.find(id).unwrap(), *undone)),
+                (Did::Went(id), false) => drop(b.take_out(b.find(id).unwrap(), false)),
+                (Did::Came(id) | Did::Back(id, _), false) | (Did::Went(id), true) => drop(b.put_back(gone(b, id))),
+                (Did::Moved, _) => b.arrange(&order(&to[at])),
+                (Did::Sent(id), true) => send(&mut t, 1 - at, id, &to[at]),
+                (Did::Sent(id), false) => send(&mut t, at, id, &to[1 - at]),
             }
             if back { t.undone.push(x) } else { t.done.push(x) }
             v.push((what.to_string(), t));
@@ -289,20 +383,26 @@ fn undo_and_redo_return_to_the_very_order() {
         v
     };
     let rule = |s: &S| {
-        let is = ids(&s.book.shots);
-        let last = |id: &str| s.done.iter().rev().find(|x| matches!(&x.did, Did::Came(i) | Did::Went(i) | Did::Back(i, _) if i == id));
-        let missed = s.book.removed.iter().any(|r| matches!(last(&r.shot.id), Some(Step { did: Did::Went(_), .. })));
-        if s.book.bare() != (is.is_empty() && !missed) {
-            return Err(format!("the book {} go, with {:?}", if missed { "may" } else { "may not" }, key(&s.book)));
+        for (at, b) in s.books.iter().enumerate() {
+            let last = |id: &str| s.done.iter().rev().find(|x| x.at == at && matches!(&x.did, Did::Came(i) | Did::Went(i) | Did::Back(i, _) if i == id));
+            let missed = b.removed.iter().any(|r| matches!(last(&r.shot.id), Some(Step { did: Did::Went(_), .. })));
+            if b.bare() != (b.shots.is_empty() && !missed) {
+                return Err(format!("the book {} go, with {:?}", if missed { "may" } else { "may not" }, key(b)));
+            }
         }
-        match (s.done.last(), s.undone.last()) {
-            (Some(x), _) if x.is != is => Err(format!("this is {is}, but it was {}", x.is)),
-            (_, Some(x)) if x.was != is => Err(format!("this is {is}, but it was {}", x.was)),
-            _ => Ok(()),
+        // What came later, and was undone, is among those taken out now.
+        let now = orders(s);
+        for to in s.done.last().map(|x| &x.is).into_iter().chain(s.undone.last().map(|x| &x.was)) {
+            let is = [0, 1].map(|k| now[k].replace(|c| !to[k].contains(c), ""));
+            if is != *to {
+                return Err(format!("this is {is:?}, but it was {to:?}"));
+            }
         }
+        Ok(())
     };
-    let first = S { book: book(0), done: Vec::new(), undone: Vec::new(), made: 0 };
-    let n = everywhere(first, |s| (key(&s.book), s.done.clone(), s.undone.clone()), next, rule);
+    let first = S { books: [book(0), book(0)], done: Vec::new(), undone: Vec::new(), made: 0 };
+    far(first.clone(), |s| next(s, 12, 6), rule);
+    let n = everywhere(first, |s| (key(&s.books[0]), key(&s.books[1]), s.done.clone(), s.undone.clone()), |s| next(s, deep(), 3), rule);
     assert!(n > 10_000, "only {n} states");
 }
 
@@ -414,7 +514,7 @@ fn pages_and_their_files(without: Without) -> usize {
                     if !t.files.contains(&s.made) && without != Without::Checking {
                         s.made = -1;
                     }
-                    t.book.put_back(0, &[]);
+                    t.book.put_back(0);
                     redo(t);
                 });
             }
@@ -821,7 +921,7 @@ fn looks_come_back_exactly() {
             let Some((mut did, to, what)) = (if back { t.done.pop() } else { t.undone.pop() }) else { continue };
             match (&mut did, back) {
                 (Did::Look(other), _) => *other = put(&mut t, other),
-                (Did::Went(id), true) => drop(t.book.put_back(t.book.removed.iter().position(|r| r.shot.id == *id).unwrap(), &[])),
+                (Did::Went(id), true) => drop(t.book.put_back(t.book.removed.iter().position(|r| r.shot.id == *id).unwrap())),
                 (Did::Went(id), false) => drop(t.book.take_out(t.book.find(id).unwrap(), false)),
                 (Did::Again(was, id), true) => again(&mut t, id, was),
                 (Did::Again(was, id), false) => again(&mut t, was, id),
@@ -844,4 +944,392 @@ fn looks_come_back_exactly() {
     let steps = |v: &[(Did, Seen, String)]| v.iter().map(|(_, was, what)| (was.clone(), what.clone())).collect::<Vec<_>>();
     let n = everywhere(first, |s| (all(&s.book, &s.gone), steps(&s.done), steps(&s.undone), s.now.clone(), s.new), next, rule);
     assert!(n > 1000, "only {n} states");
+}
+
+/// A library on the disk whose photos go by letters: the last byte of the file is one.
+struct Desk {
+    root: PathBuf,
+    lib: Option<Library>,
+    next: u8,
+    replaced: Option<String>,
+    moved: Option<(String, Vec<String>, Vec<String>)>, // where to, which, and the order before
+}
+
+/// Everything that puts photos somewhere else
+const DEEDS: [&str; 14] = ["take one", "take one before b", "take b again", "take b again in the other book", "take that back", "remove b", "remove b and c", "put back", "move b and c", "move b to a new book", "move them back", "sort", "throw the other book away", "bring it back"];
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn photo(letter: u8) -> Vec<u8> {
+    let mut b = crate::jpeg::encode(&[200; 16 * 16 * 3], 16, 16, 3, 80).unwrap();
+    b.push(letter);
+    b
+}
+fn letter(p: &Path) -> char {
+    fs::read(p).ok().and_then(|b| b.last().copied()).map_or('?', char::from)
+}
+fn read(root: &Path) -> Library {
+    // Another test that starts a program right now holds our lock for the moment until it runs.
+    for _ in 0..200 {
+        match Library::read(root, Default::default(), None) {
+            Err(e) if e == super::msg::IN_USE => std::thread::sleep(std::time::Duration::from_millis(5)),
+            r => return r.unwrap(),
+        }
+    }
+    panic!("the library stays locked");
+}
+
+impl Desk {
+    fn folder() -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!("flatspread-proof-{}-{}", std::process::id(), N.fetch_add(1, SeqCst)))
+    }
+    /// Two books: a, b, c and d are in the first one, y and z in the other. A page of b is left out
+    /// of exports, and b and c have laser images.
+    fn new() -> Desk {
+        let root = Desk::folder();
+        let l = read(&root);
+        for (title, letters) in [("first", "abcd"), ("other", "yz")] {
+            let id = l.create(title).ok().unwrap().id;
+            for x in letters.bytes() {
+                let new = l.add(&id, &photo(x), Place::End, true, Default::default()).ok().unwrap().id;
+                if b"bc".contains(&x) {
+                    l.add_laser(&id, &new, &photo(x), None).ok().unwrap();
+                }
+                if x == b'b' {
+                    l.mark(&id, &[(new, "L".into())], Some(true), None).ok().unwrap();
+                }
+            }
+        }
+        Desk { root, lib: Some(l), next: b'm', replaced: None, moved: None }
+    }
+    /// The same on a disk of its own. Files are never written to, so they need no copies.
+    fn copy(&self) -> Desk {
+        let mut d = self.copy_files();
+        d.again();
+        d
+    }
+    /// Only the files, for a start that is yet to come
+    fn copy_files(&self) -> Desk {
+        fn go(a: &Path, b: &Path) {
+            fs::create_dir_all(b).unwrap();
+            for e in fs::read_dir(a).unwrap().flatten() {
+                let to = b.join(e.file_name());
+                if e.path().is_dir() { go(&e.path(), &to) } else if e.path().extension().is_some_and(|e| e == "tmp") { fs::copy(e.path(), to).map(|_| ()).unwrap() } else if e.file_name() != ".lock" { fs::hard_link(e.path(), to).unwrap() }
+            }
+        }
+        let root = Desk::folder();
+        go(&self.root, &root);
+        Desk { lib: None, root, next: b'm', replaced: None, moved: None }
+    }
+    fn book(&self, title: &str) -> Option<Book> {
+        let l = self.lib.as_ref().unwrap();
+        l.list().into_iter().find(|b| b.title == title).map(|b| l.snapshot(&b.id).ok().unwrap())
+    }
+    /// Does one of `DEEDS`, or returns nothing if there is nothing to do.
+    fn does(&mut self, deed: &str) -> Option<Result<(), Fail>> {
+        let first = self.book("first")?;
+        let other = self.book("other");
+        let l = self.lib.as_ref().unwrap();
+        let named = |x: char| first.shots.iter().find(|s| letter(&l.raw_path(&first.id, &s.id)) == x).map(|s| s.id.clone());
+        let mut take = |at: Place| {
+            self.next += 1;
+            l.add(&first.id, &photo(self.next), at, true, Default::default()).map(|a| a.was)
+        };
+        Some(match deed {
+            "take one" => take(Place::End).map(|_| ()),
+            "take one before b" => take(Place::Before(&named('b')?)).map(|_| ()),
+            "take b again" => take(Place::Of(&named('b')?)).map(|was| self.replaced = was),
+            "take b again in the other book" => {
+                let (to, went, _) = self.moved.as_ref()?;
+                let id = l.snapshot(to).ok()?.shots.iter().find(|s| went.contains(&s.id))?.id.clone();
+                self.next += 1;
+                l.add(to, &photo(self.next), Place::Of(&id), true, Default::default()).map(|_| ())
+            }
+            "take that back" => l.restore(&first.id, &[self.replaced.take()?]),
+            "remove b" => l.remove(&first.id, &[named('b')?], false).map(|_| ()),
+            "remove b and c" => l.remove(&first.id, &[named('b')?, named('c')?], false).map(|_| ()),
+            "put back" => l.restore(&first.id, &[first.removed.last()?.shot.id.clone()]),
+            "move b and c" | "move b to a new book" => {
+                let (to, some) = if deed == "move b and c" { (other?.id, vec![named('b')?, named('c')?]) } else { (String::new(), vec![named('b')?]) };
+                l.transfer(&first.id, &some, &to, "new", &[]).map(|m| self.moved = Some((m.to, m.shots, m.order)))
+            }
+            "move them back" => {
+                let (from, some, order) = self.moved.take()?;
+                l.transfer(&from, &some, &first.id, "", &order).map(|_| ())
+            }
+            "sort" => l.arrange(&first.id, &first.shots.iter().rev().map(|s| s.id.clone()).collect::<Vec<_>>()),
+            "throw the other book away" => l.discard(&other?.id, false),
+            _ => l.unbin(&l.binned().first()?.0),
+        })
+    }
+    /// What is in which book, in its order; what was taken out is in brackets where it was, and a
+    /// star is on what is left out of exports.
+    fn view(&self) -> BTreeMap<String, String> {
+        let l = self.lib.as_ref().unwrap();
+        let mut v = BTreeMap::new();
+        for b in l.list() {
+            let b = l.snapshot(&b.id).ok().unwrap();
+            // A disk that refuses everything may not have let it go to its place; `rule` is about that.
+            let file = |s: &Shot, d: [&str; 2]| d.map(|d| letter(&self.root.join(&b.id).join(d).join(format!("{}.jpg", s.id)))).into_iter().find(|&x| x != '?').unwrap_or('?');
+            let mark = |s: &Shot| if s.out.is_empty() { "" } else { "*" };
+            let all: String = b.whole().into_iter().filter(|a| !b.sent.iter().any(|r| r.shot.id == a.1.id)).map(|(there, s)| if there { format!("{}{}", file(s, ["raw", "removed"]), mark(s)) } else { format!("({}{})", file(s, ["removed", "raw"]), mark(s)) }).collect();
+            if !all.is_empty() {
+                v.insert(b.title.clone(), all); // an empty one may be left of a move that did not come to pass
+            }
+        }
+        v
+    }
+    fn files(&self, book: &str, dir: &str) -> BTreeSet<String> {
+        fs::read_dir(self.root.join(book).join(dir)).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| !n.ends_with(".place")).collect()
+    }
+    /// Each photo is in one place, its files are there as well, and no others are.
+    fn rule(&self) -> Result<(), String> {
+        let l = self.lib.as_ref().unwrap();
+        let mut seen = String::new();
+        for b in l.list() {
+            let b = l.snapshot(&b.id).ok().unwrap();
+            let (raw, removed) = (self.files(&b.id, "raw"), self.files(&b.id, "removed"));
+            for (some, files, others, name) in [(b.shots.iter().collect::<Vec<_>>(), &raw, &removed, "raw"), (b.removed.iter().map(|r| &r.shot).collect(), &removed, &raw, "removed")] {
+                for s in some {
+                    let x = letter(&self.root.join(&b.id).join(name).join(format!("{}.jpg", s.id)));
+                    if x == '?' || others.contains(&format!("{}.jpg", s.id)) {
+                        return Err(format!("a photo of {} is not where it belongs, which is {name}: {raw:?} {removed:?}", b.title));
+                    }
+                    if s.laser != files.contains(&format!("{}.laser.jpg", s.id)) {
+                        return Err(format!("the laser image of {x} is not with it: {raw:?} {removed:?}"));
+                    }
+                    seen.push(x);
+                }
+            }
+            if let Some(f) = raw.iter().find(|f| b.find(f.split('.').next().unwrap()).is_none()) {
+                return Err(format!("{f} is left over in {}", b.title));
+            }
+        }
+        let once: BTreeSet<char> = seen.chars().collect();
+        if once.len() < seen.len() {
+            return Err(format!("there twice: {seen}"));
+        }
+        Ok(())
+    }
+    /// Ends the app without a word, and starts it again.
+    fn again(&mut self) {
+        self.lib = None;
+        self.lib = Some(read(&self.root));
+    }
+    /// All letters whose photo is on the disk, wherever.
+    fn letters(&self) -> BTreeSet<char> {
+        let dirs = fs::read_dir(&self.root).unwrap().flatten().flat_map(|b| ["raw", "removed"].map(|d| b.path().join(d)));
+        dirs.flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).filter(|e| e.path().extension().is_some_and(|e| e == "jpg")).map(|e| letter(&e.path())).collect()
+    }
+}
+
+/// Runs `f` for each of these on all cores. It says what went wrong.
+fn each<T: Sync>(all: &[T], f: impl Fn(&T) -> Result<usize, String> + Sync) -> usize {
+    let (at, n) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get().min(4)) {
+            s.spawn(|| {
+                fault::plan(None);
+                fault::over();
+                while let Some(x) = all.get(at.fetch_add(1, SeqCst)) {
+                    match f(x) {
+                        Ok(k) => drop(n.fetch_add(k, SeqCst)),
+                        Err(e) => bad.lock().unwrap().push(e),
+                    }
+                }
+            });
+        }
+    });
+    let mut bad = bad.into_inner().unwrap();
+    bad.sort_by_key(|b| b.len());
+    assert!(bad.is_empty(), "{} things go wrong, such as\n{}", bad.len(), bad[..bad.len().min(5)].join("\n"));
+    n.into_inner()
+}
+
+/// All that can be done one after the other, this many times
+fn deeds(many: usize) -> Vec<Vec<&'static str>> {
+    let mut all: Vec<Vec<&str>> = vec![vec![]];
+    for _ in 0..many {
+        all = all.iter().flat_map(|w| DEEDS.iter().map(|d| [&w[..], &[d]].concat())).collect();
+    }
+    all
+}
+
+/// This is no model: the app itself changes real files, and is stopped at every single step of it.
+/// After the next start it either has done what it was at, or has not begun: every photo is there
+/// once, in its place, in the right book, and marked as before. The same holds if that start is
+/// stopped at any step as well.
+#[test]
+fn it_may_end_at_any_step() {
+    let start = Desk::new();
+    let long = if deep() > 4 { 3 } else { 2 };
+    let n = each(&(1..=long).flat_map(deeds).collect::<Vec<_>>(), |way| {
+        let (last, before) = way.split_last().unwrap();
+        let run = |at: Option<(usize, Kind)>| -> Option<(Desk, BTreeMap<String, String>, bool, usize)> {
+            let mut d = start.copy();
+            for w in before {
+                d.does(w)?.ok().unwrap();
+            }
+            let was = d.view();
+            fault::plan(at);
+            let r = catch_unwind(AssertUnwindSafe(|| d.does(last)));
+            let steps = fault::over();
+            if let Ok(r) = &r {
+                r.as_ref()?;
+            }
+            Some((d, was, r.is_ok(), steps))
+        };
+        let Some((mut d, was, _, steps)) = run(None) else { return Ok(0) };
+        let is = d.view();
+        d.rule().map_err(|e| format!("{way:?}: {e}"))?;
+        d.again();
+        if d.view() != is {
+            return Err(format!("{way:?}: it was {is:?}, and after a start it is {:?}", d.view()));
+        }
+        let mut n = 1;
+        for k in 0..steps {
+            let (mut d, ..) = run(Some((k, Kind::Ends))).unwrap();
+            d.lib = None;
+            let there = d.letters();
+            let left = d.copy_files();
+            let check = |d: &Desk, what: &str| {
+                let v = d.view();
+                d.rule().map_err(|e| format!("{way:?}, ended at {k}{what}: {e}\n  {v:?}"))?;
+                if v != was && v != is {
+                    return Err(format!("{way:?}, ended at {k}{what}: it is {v:?}\n  and neither {was:?}\n  nor {is:?}"));
+                }
+                if d.letters() != there {
+                    return Err(format!("{way:?}, ended at {k}{what}: of {there:?} only {:?} are left", d.letters()));
+                }
+                Ok(v)
+            };
+            fault::plan(None);
+            d.again();
+            let more = fault::over();
+            let v = check(&d, "")?;
+            for m in 0..more {
+                let mut e = left.copy_files();
+                fault::plan(Some((m, Kind::Ends)));
+                let _ = catch_unwind(AssertUnwindSafe(|| drop(read(&e.root))));
+                fault::over();
+                e.again();
+                let w = check(&e, &format!(", and then at {m}"))?;
+                if v != w {
+                    return Err(format!("{way:?}, ended at {k}, and then at {m}: it is {w:?}, not {v:?}"));
+                }
+            }
+            n += 1 + more;
+        }
+        Ok(n)
+    });
+    println!("{n} ends");
+    assert!(n > 1000, "only {n}");
+}
+
+/// The disk can be full from any step on, or refuse everything, or only that one step may fail.
+///
+/// * What reports a failure has changed nothing.
+/// * What was done holds, although it cannot be saved: each photo is there once.
+/// * If the app ends then, no photo is lost or there twice, and each book is as it was at some time
+///   before or after one of the steps.
+/// * If there is room again instead, all is saved as it is by then.
+#[test]
+fn the_disk_may_be_full_from_any_step() {
+    let start = Desk::new();
+    let long = if deep() > 4 { 3 } else { 2 };
+    let n = each(&(1..=long).flat_map(deeds).collect::<Vec<_>>(), |way| {
+        let mut n = 0;
+        for kind in [Kind::Full, Kind::Shut, Kind::Once] {
+            for k in 0.. {
+                let mut d = start.copy();
+                let tell = |e: String| Err(format!("{way:?}, {kind:?} from {k}: {e}"));
+                fault::plan(Some((k, kind)));
+                let mut there = d.letters();
+                let (mut bad, mut failed) = (None, false);
+                let mut seen = vec![d.view()];
+                for w in way {
+                    let was = d.view();
+                    match d.does(w) {
+                        None if failed => {} // that would have been the first step for it
+                        None => {
+                            fault::over();
+                            return Ok(0);
+                        }
+                        Some(Ok(())) => {
+                            there = d.letters();
+                            seen.push(d.view());
+                        }
+                        Some(Err(e)) => {
+                            failed = true;
+                            if d.view() != was {
+                                bad = Some(format!("{w} fails with {}, but {was:?} is {:?}", e.msg, d.view()));
+                            }
+                        }
+                    }
+                }
+                let steps = fault::over();
+                if let Some(e) = bad {
+                    return tell(e);
+                }
+                if k >= steps {
+                    break; // it was never reached
+                }
+                n += 1;
+                let is = d.view();
+                // One way: it ends.
+                d.again();
+                if let (Kind::Full | Kind::Once, Err(e)) = (kind, d.rule()) {
+                    return tell(format!("{e}\n  {is:?} became {:?}", d.view()));
+                }
+                let v = d.view();
+                // What was moved out of a book is home again if the other one was not saved. All
+                // else in it is as it was at some time, and so is what came home.
+                let only = |v: &str, some: &str| v.split_inclusive(|_| true).fold((String::new(), false), |(s, on), c| if c == "*" && on || some.contains(c) && c != "*" { (s + c, true) } else { (s, false) }).0;
+                let home = |b: &str| {
+                    let Some(v) = v.get(b) else { return false };
+                    let had = || seen.iter().filter_map(|s| s.get(b));
+                    had().any(|s| only(v, s) == *s && {
+                        let more = v.replace(|c| c != '*' && s.contains(c), "");
+                        had().any(|t| only(t, &more) == only(v, &more) && only(v, &more).len() == only(&more, &more).len())
+                    })
+                };
+                if let Some(b) = is.keys().chain(v.keys()).find(|b| kind != Kind::Shut && !seen.iter().any(|s| s.get(*b) == v.get(*b)) && !home(b)) {
+                    return tell(format!("{b} was never as it is in {v:?}, but {seen:?}"));
+                }
+                if d.letters() != there {
+                    return tell(format!("of {there:?} only {:?} are left", d.letters()));
+                }
+                // The other: there is room again. The same once more, as the app was ended above.
+                let mut e = start.copy();
+                fault::plan(Some((k, kind)));
+                way.iter().for_each(|w| drop(e.does(w)));
+                fault::over();
+                let l = e.lib.as_ref().unwrap();
+                l.catch_up();
+                if l.trouble().is_some() || l.unsaved() {
+                    return tell(format!("{:?} stays", l.trouble()));
+                }
+                let v = e.view();
+                if v != is {
+                    return tell(format!("it was {is:?}, but is {v:?}"));
+                }
+                if let Err(x) = e.rule() {
+                    return tell(format!("with room again, {x}"));
+                }
+                e.again();
+                if e.view() != v {
+                    return tell(format!("{v:?} was not saved, it is {:?}", e.view()));
+                }
+            }
+        }
+        Ok(n)
+    });
+    println!("{n} times");
+    assert!(n > 1000, "only {n}");
 }

@@ -334,6 +334,9 @@ pub fn sync(path: &Path) -> io::Result<()> {
 }
 
 fn sync_folder(path: &Path) {
+    if fault::dry() {
+        return;
+    }
     if let Some(d) = path.parent().and_then(|d| File::open(d).ok()) {
         let _ = d.sync_all(); // not every file system can
     }
@@ -342,6 +345,9 @@ fn sync_folder(path: &Path) {
 /// Puts a file's bytes on the disk before anything written later. On a Mac the sync of the folder
 /// that follows empties the disk's own memory, once for both.
 fn settle(f: &File) -> io::Result<()> {
+    if fault::dry() {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         use std::os::fd::AsRawFd;
@@ -356,16 +362,89 @@ fn settle(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
+/// `fs::rename`, `fs::remove_file`, and the start of anything that takes room, for what books are
+/// made of. Tests can have the disk be full or the app end at any of them, see `fault`.
+pub fn rename(a: &Path, b: &Path) -> io::Result<()> {
+    fault::step(false)?;
+    fs::rename(a, b)
+}
+pub fn delete(p: &Path) -> io::Result<()> {
+    fault::step(false)?;
+    fs::remove_file(p)
+}
+pub fn fill() -> io::Result<()> {
+    fault::step(true)
+}
+
+#[cfg(not(test))]
+mod fault {
+    #[inline(always)]
+    pub fn step(_: bool) -> std::io::Result<()> {
+        Ok(())
+    }
+    #[inline(always)]
+    pub fn dry() -> bool {
+        false
+    }
+}
+
+/// What can go wrong with the disk, on purpose, for what this thread does.
+#[cfg(test)]
+pub mod fault {
+    use std::cell::Cell;
+    use std::io;
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Kind {
+        Ends, // the app, right before it
+        Full, // from then on there is no room
+        Shut, // from then on nothing can be changed
+        Once, // only this one fails
+    }
+    thread_local! {
+        static AT: Cell<Option<(usize, Kind)>> = const { Cell::new(None) };
+        static STEPS: Cell<Option<usize>> = const { Cell::new(None) };
+        static DRY: Cell<bool> = const { Cell::new(false) };
+    }
+    /// Counts from here, and has it happen at the step with number `at`.
+    pub fn plan(at: Option<(usize, Kind)>) {
+        AT.set(at);
+        STEPS.set(Some(0));
+        DRY.set(true);
+    }
+    /// Everything works again. Returns how many steps there were.
+    pub fn over() -> usize {
+        AT.set(None);
+        STEPS.replace(None).unwrap_or(0)
+    }
+    /// Such a test does without what only a power cut would need.
+    pub fn dry() -> bool {
+        DRY.get()
+    }
+    pub fn step(takes_room: bool) -> io::Result<()> {
+        let Some(n) = STEPS.get() else { return Ok(()) };
+        STEPS.set(Some(n + 1));
+        match AT.get() {
+            Some((at, Kind::Ends)) if n == at => std::panic::resume_unwind(Box::new("the app ends")),
+            Some((at, Kind::Full)) if n >= at && takes_room => Err(io::Error::from_raw_os_error(28)),
+            Some((at, Kind::Shut)) if n >= at => Err(io::Error::from_raw_os_error(13)),
+            Some((at, Kind::Once)) if n == at => Err(io::Error::from_raw_os_error(5)),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn replace(path: &Path, b: &[u8], sync: bool) -> io::Result<()> {
     let mut t = path.as_os_str().to_owned();
     t.push(".tmp");
     let write = || {
+        fill()?;
         let mut f = File::create(&t)?;
         f.write_all(b)?;
         if sync {
             settle(&f)?;
         }
-        fs::rename(&t, path)
+        rename(Path::new(&t), path)
     };
     // Half a file on a full disk would take the room that other files need.
     write().inspect_err(|_| drop(fs::remove_file(&t)))

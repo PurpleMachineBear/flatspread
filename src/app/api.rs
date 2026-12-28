@@ -1,8 +1,8 @@
 //! The addresses the interface uses, and who may use them.
 
-use super::book::{read_options, write_options, Looks};
+use super::book::{read_options, write_options, Looks, Place};
 use super::http::{self, Body, Handler, Request, Response};
-use super::library::{is_id, Library, Marks, Place, Wanted};
+use super::library::{is_id, Library, Marks, Wanted};
 use super::reader::Setup;
 use super::scanner::{Link, Opener, Scanner};
 use super::settings::Settings;
@@ -99,7 +99,32 @@ impl App {
             self.lib.close();
             self.lib.empty_bin(self.desk.trash);
             let _ = std::fs::remove_file(self.door());
+            if let Some(m) = self.at_stake() {
+                eprintln!("flatspread: {m}");
+            }
         });
+    }
+
+    /// What would be lost if the app ended now, because the disk does not take it.
+    pub fn at_stake(&self) -> Option<String> {
+        let n = self.scan.waiting();
+        if self.lib.unsaved() {
+            self.lib.catch_up();
+        }
+        if n > 0 {
+            let m = lang::say([
+                "Photos not saved yet, which are only in memory: {n}. If Flatspread quits now, they are lost.",
+                "有 {n} 張照片還沒有存檔，只在記憶體裡。現在結束 Flatspread，這些照片就會遺失。",
+                "有 {n} 张照片还没有保存，只在内存里。现在退出 Flatspread，这些照片就会丢失。",
+            ]);
+            return Some(m.replace("{n}", &n.to_string()));
+        }
+        let m = lang::say([
+            "The latest changes could not be saved yet. If Flatspread quits now, they are lost.",
+            "最近的變更還沒有存檔。現在結束 Flatspread，這些變更就會遺失。",
+            "最近的更改还没有保存。现在退出 Flatspread，这些更改就会丢失。",
+        ]);
+        self.lib.unsaved().then(|| m.to_string())
     }
 
     fn same(&self, t: &str) -> bool {
@@ -151,18 +176,16 @@ impl App {
             ("POST", ["books", b, "import"]) => {
                 let before = r.query("before");
                 let new = self.lib.add(b, &r.body, if before.is_empty() { Place::End } else { Place::Before(before) }, false, Duration::ZERO)?;
-                new.saved?;
                 Ok(obj([("id", new.id.into())]))
             }
             ("POST", ["books", b, what @ ("remove" | "restore" | "order")]) => {
                 let mut f = fields()?;
                 let shots = names(f.arr("shots"))?;
-                let order = if *what == "restore" { names(f.arr("order"))? } else { Vec::new() };
                 let undone = *what == "remove" && f.bool("undone");
                 whole(f)?;
                 match *what {
                     "remove" => return Ok(obj([("shots", list(self.lib.remove(b, &shots, undone)?))])),
-                    "restore" => self.lib.restore(b, &shots, &order)?,
+                    "restore" => self.lib.restore(b, &shots)?,
                     _ => self.lib.arrange(b, &shots)?,
                 }
                 Ok(ok())
@@ -171,8 +194,8 @@ impl App {
                 let mut f = fields()?;
                 let (shots, to, title, order) = (names(f.arr("shots"))?, f.str("to"), f.str("title"), names(f.arr("order"))?);
                 whole(f)?;
-                let (to, shots, pages) = self.lib.transfer(b, &shots, &to, &title, &order)?;
-                Ok(obj([("id", to.into()), ("shots", list(shots)), ("pages", pages.into())]))
+                let m = self.lib.transfer(b, &shots, &to, &title, &order)?;
+                Ok(obj([("id", m.to.into()), ("shots", list(m.shots)), ("pages", m.pages.into()), ("order", list(m.order))]))
             }
             ("POST", ["books", b, "mark"]) => {
                 let mut f = fields()?;
@@ -273,7 +296,7 @@ impl App {
                 Link::Connecting => "connecting",
                 Link::On => "on",
             };
-            let scanner = obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into()), ("taken", (s.count as i64).into())]);
+            let scanner = obj([("status", link.into()), ("info", s.info.as_str().into()), ("error", s.error.as_str().into()), ("auto", s.auto.into()), ("light", s.light.into()), ("book", s.book.as_str().into()), ("retake", s.retake.as_str().into()), ("before", s.before.as_str().into()), ("taking", s.taking().into()), ("unsaved", s.unsaved.len().into()), ("dropped", s.dropped.into()), ("taken", (s.count as i64).into())]);
             let new = s.taken.iter().filter(|t| since.is_some_and(|n| t.n > n));
             let taken: Vec<Json> = new.map(|t| obj([("n", (t.n as i64).into()), ("book", t.book.as_str().into()), ("shot", t.shot.as_str().into()), ("was", t.was.as_str().into()), ("before", t.before.as_str().into()), ("auto", t.auto.into()), ("lost", t.lost.into())])).collect();
             (scanner, taken)
@@ -286,9 +309,15 @@ impl App {
         let broken = self.lib.broken().into_iter().map(Json::from);
         let mut v = vec![("books".to_string(), Json::Arr(books.collect())), ("scanner".into(), scanner), ("taken".into(), Json::Arr(taken)), ("binned".into(), Json::Arr(binned.collect())), ("broken".into(), Json::Arr(broken.collect()))];
         if let Ok(b) = self.lib.snapshot(book) {
-            let gaps = self.lib.gaps(&b).into_iter().map(|(shot, page, g)| obj([("page", format!("{shot}/{page}").into()), ("from", g.from.into()), ("to", g.to.into())]));
+            let (gaps, reading) = self.lib.gaps(&b);
+            let gaps = gaps.into_iter().map(|(shot, page, g)| obj([("page", format!("{shot}/{page}").into()), ("from", g.from.into()), ("to", g.to.into())]));
             v.push(("gaps".into(), Json::Arr(gaps.collect())));
+            v.push(("reading".into(), reading.into()));
+            v.push(("order".into(), list(b.order())));
             v.push(("book".into(), b.write()));
+        }
+        if let Some(why) = self.lib.trouble() {
+            v.push(("trouble".into(), why.into()));
         }
         if let Some(p) = self.lib.exporting() {
             v.push(("exporting".into(), obj([("book", p.book.into()), ("of", p.of.into()), ("read", p.read.into()), ("written", p.written.into())])));

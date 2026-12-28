@@ -89,7 +89,7 @@ mod mac {
         use crate::lang::{now, say};
         use std::ffi::{c_char, CStr, CString};
         extern "C" {
-            fn runWindow(url: *const c_char, texts: *const *const c_char, quit: extern "C" fn());
+            fn runWindow(url: *const c_char, texts: *const *const c_char, quit: extern "C" fn(), stake: extern "C" fn() -> *mut c_char);
             fn systemLanguages() -> *const c_char;
             fn useLanguage(l: *const c_char);
             fn showAlert(text: *const c_char);
@@ -106,9 +106,15 @@ mod mac {
                 f();
             }
         }
+        static STAKE: std::sync::OnceLock<Box<dyn Fn() -> Option<String> + Send + Sync>> = std::sync::OnceLock::new();
+        /// The text is kept for good, as it is asked for once or twice at most.
+        extern "C" fn stake() -> *mut c_char {
+            STAKE.get().and_then(|f| CString::new(f()?).ok()).map_or(std::ptr::null_mut(), CString::into_raw)
+        }
         pub fn window(app: &std::sync::Arc<crate::app::api::App>) {
-            let a = app.clone();
+            let (a, b) = (app.clone(), app.clone());
             let _ = QUIT.set(Box::new(move || a.quit()));
+            let _ = STAKE.set(Box::new(move || b.at_stake()));
             let u = CString::new(app.url()).unwrap_or_default();
             let menu = [
                 ["Hide Flatspread", "隱藏 Flatspread", "隐藏 Flatspread"],
@@ -127,11 +133,13 @@ mod mac {
                 ["Window", "視窗", "窗口"],
                 ["Minimize", "縮到最小", "最小化"],
                 ["Close", "關閉", "关闭"],
+                ["Go Back", "返回", "返回"],
+                ["Quit Anyway", "仍要結束", "仍要退出"],
             ]
             .map(|t| CString::new(say(t)).unwrap_or_default());
             let l = CString::new(now()).unwrap_or_default();
             unsafe { useLanguage(l.as_ptr()) }
-            unsafe { runWindow(u.as_ptr(), menu.each_ref().map(|t| t.as_ptr()).as_ptr(), quit) }
+            unsafe { runWindow(u.as_ptr(), menu.each_ref().map(|t| t.as_ptr()).as_ptr(), quit, stake) }
         }
         pub fn languages() -> Vec<String> {
             let l = unsafe { CStr::from_ptr(systemLanguages()) };

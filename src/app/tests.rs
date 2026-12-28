@@ -1,8 +1,8 @@
 //! Drives the whole app through its HTTP interface.
 
 use super::api::{App, Desk};
-use super::book::{Book, Shot, Status};
-use super::library::{Library, Place, Wanted, ENGINE};
+use super::book::{Book, Place, Shot, Status};
+use super::library::{Library, Wanted, ENGINE};
 use super::reader;
 use super::scanner::{Opener, Pending, Scanner};
 use super::turn::TurnDetector;
@@ -153,8 +153,9 @@ fn book_lifecycle() {
     }
     assert_eq!(c.post(&format!("books/{id}/import"), b"junk").code, 400);
     let first = c.wait(&id, done(3)).shots[0].id.clone();
-    let rest: Vec<String> = c.wait(&id, done(3)).shots[1..].iter().map(|s| format!("\"{}\"", s.id)).collect();
-    assert_eq!(c.post(&format!("books/{id}/order"), format!("{{\"shots\":[{}]}}", rest.join(",")).as_bytes()).code, 200);
+    let mut order: Vec<String> = c.wait(&id, done(3)).shots.iter().map(|s| format!("\"{}\"", s.id)).collect();
+    order.rotate_left(1);
+    assert_eq!(c.post(&format!("books/{id}/order"), format!("{{\"shots\":[{}]}}", order.join(",")).as_bytes()).code, 200);
     assert_eq!(c.post(&format!("books/{id}/mark"), format!("{{\"pages\":[\"{first}/S\"],\"hidden\":true}}").as_bytes()).code, 200);
     assert_eq!(c.post(&format!("books/{id}/options"), b"{\"options\":{\"color\":\"bw\",\"flatten\":true,\"quality\":86}}").code, 200);
     let b = c.wait(&id, |b| done(3)(b) && b.shots.iter().all(|s| s.mode == "bw"));
@@ -416,7 +417,8 @@ fn losses_are_repaired_at_the_next_start() {
     l.close();
 }
 
-/// A disk that refuses for a while neither strands captures nor condemns them.
+/// A disk that refuses for a while neither strands captures nor condemns them. As long as it does,
+/// what was changed counts, and it is told that this is in memory only.
 #[test]
 fn a_full_disk_is_survived() {
     use std::os::unix::fs::PermissionsExt;
@@ -430,20 +432,31 @@ fn a_full_disk_is_survived() {
     if fs::write(dir.join("x"), b"").is_ok() {
         return; // root may write anywhere, as in many containers
     }
-    assert_eq!(c.post(&format!("books/{id}/options"), b"{\"options\":{\"color\":\"gray\",\"quality\":86}}").code, 500);
-    let b = c.wait(&id, done(1));
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < end, "waited for: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let saved = || Book::read(&fs::read(dir.join("book.json")).unwrap()).unwrap();
+    assert_eq!(c.post(&format!("books/{id}/options"), b"{\"options\":{\"color\":\"gray\",\"quality\":86}}").code, 200);
+    let b = c.wait(&id, |b| done(1)(b) && b.shots[0].rev == 1);
+    assert_eq!(b.shots[0].mode, "gray");
+    assert!(c.app.lib.trouble().is_some() && c.app.at_stake().is_some());
+    assert!(saved().options != c.app.lib.snapshot(&id).ok().unwrap().options);
     allow(&dir, 0o755);
-    assert_eq!((b.shots[0].mode.as_str(), b.shots[0].rev), ("gray", 1));
+    until("it is saved without being asked", &|| saved().shots[0].mode == "gray");
+    until("all is well", &|| c.app.lib.trouble().is_none() && c.app.at_stake().is_none());
 
     allow(&dir.join("pages"), 0o555);
     c.import(&id, &sheet(40));
-    c.wait(&id, |b| b.shots.len() == 2 && b.shots[1].status == Status::Error);
+    until("the pages find no room", &|| c.app.lib.trouble().is_some());
+    assert_eq!(c.app.lib.snapshot(&id).ok().unwrap().shots[1].status, Status::Queued);
+    assert!(c.app.at_stake().is_none(), "the photo itself is on the disk");
     allow(&dir.join("pages"), 0o755);
-    c.app.quit();
-    let copy = Dir::new();
-    assert!(std::process::Command::new("cp").arg("-R").arg(&dir).arg(&copy.0).status().unwrap().success());
-    let c = start_in(copy, none());
     c.wait(&id, done(2));
+    until("all is well again", &|| c.app.lib.trouble().is_none());
 }
 
 /// Quitting right after a capture stores the photo and leaves it queued or finished.
@@ -1099,11 +1112,11 @@ fn a_retake_remembers_the_photo_before() {
     let new = c.app.lib.add(&id, &glossy(1500), Place::Of(&old), false, Duration::ZERO).ok().unwrap().id;
     let whole = |b: &Book| b.shots.iter().any(|s| s.id == new && s.status == Status::Done && !s.pages[0].glare && s.under == [old.clone()]);
     c.wait(&id, whole);
-    let (to, ..) = c.app.lib.transfer(&id, &[new.clone()], "", "y", &[]).ok().unwrap();
+    let to = c.app.lib.transfer(&id, &[new.clone()], "", "y", &[]).ok().unwrap().to;
     let gray = crate::core::Options { color: crate::core::pipeline::ColorMode::Gray, ..Default::default() };
     c.app.lib.set_options(&to, &new, Some(gray)).ok().unwrap(); // made again there
     c.wait(&to, |b| b.shots[0].mode == "gray" && whole(b));
-    c.app.lib.restore(&id, &[old.clone()], &[]).ok().unwrap();
+    c.app.lib.restore(&id, &[old.clone()]).ok().unwrap();
     c.wait(&id, |b| done(1)(b) && b.shots[0].id == old && b.shots[0].pages[0].glare);
 }
 
@@ -1210,8 +1223,8 @@ fn removed_pages_wait_to_be_put_back() {
     let l = Library::open(&d.0, Arc::default(), None).unwrap();
     let now = || l.snapshot(&id).ok().unwrap();
     assert_eq!(now().removed.iter().map(|r| &r.shot.id).collect::<Vec<_>>(), [&s[1], &s[2]]);
-    l.restore(&id, &s[2..3], &[]).ok().unwrap();
-    l.restore(&id, &s[1..2], &[]).ok().unwrap();
+    l.restore(&id, &s[2..3]).ok().unwrap();
+    l.restore(&id, &s[1..2]).ok().unwrap();
     assert_eq!(now().shots.iter().map(|x| &x.id).collect::<Vec<_>>(), [&s[0], &s[1], &s[2], &s[3], &s[4], &new]);
     assert!(now().removed.is_empty());
     l.close();
@@ -1233,7 +1246,7 @@ fn removed_pages_find_their_place_in_any_order() {
         b.shots.push(shot(5));
         for (n, &i) in back.iter().enumerate() {
             b = Book::read(b.write().write(true).as_bytes()).unwrap();
-            b.put_back(b.removed.iter().position(|r| r.shot.id == shot(i).id).unwrap(), &[]);
+            b.put_back(b.removed.iter().position(|r| r.shot.id == shot(i).id).unwrap());
             let there: Vec<usize> = (0..6).filter(|k| !back[n + 1..].contains(k)).collect();
             assert_eq!(ids(&b), there, "out {out:?}, back {back:?}");
         }
@@ -1243,9 +1256,33 @@ fn removed_pages_find_their_place_in_any_order() {
     b.shots = (0..3).map(shot).collect();
     b.take_out(1, false);
     b.shots[1] = Shot { under: vec![shot(2).id], ..shot(7) };
-    b.shots.insert(0, shot(6));
-    b.put_back(0, &[]);
+    b.enter(shot(6), Place::Before(&shot(0).id));
+    b.put_back(0);
     assert_eq!(ids(&b), [6, 0, 1, 7]);
+}
+
+/// Earlier versions noted the neighbours of what was taken out. Its place is worked out from them
+/// once, and is there from then on.
+#[test]
+fn removed_pages_of_earlier_versions_have_a_place() {
+    let mut b = Book::salvage(b"", "20260102-115028-a1b2c3", "2026-01-02T11:50:28.0+00:00".into(), "x".into());
+    b.shots = ["a", "b", "c", "d", "e"].map(|s| Shot::new(s.repeat(4), b.created.clone(), 300.0, false)).into();
+    for i in [1, 1, 2] {
+        b.take_out(i, false);
+        assert_eq!(b.order().concat(), "aaaabbbbccccddddeeee");
+    }
+    // b went first, then c, which was its neighbour, and then e.
+    let mut text = b.write().write(true);
+    for (n, (after, before)) in [("aaaa", "cccc"), ("aaaa", "dddd"), ("dddd", "")].into_iter().enumerate() {
+        let i = text.match_indices("\"at\":").nth(n).unwrap().0;
+        text.insert_str(i, &format!("\"after\": \"{after}\", \"before\": \"{before}\", "));
+    }
+    let old = |text: &str| [Book::read(text.as_bytes()).unwrap(), Book::salvage(text.as_bytes(), "", "2026-01-02T11:50:28.0+00:00".into(), String::new())];
+    for b in old(&text) {
+        assert_eq!((b.order().concat().as_str(), b.removed.iter().map(|r| r.place).collect::<Vec<_>>()), ("aaaabbbbccccddddeeee", vec![1, 2, 4]));
+        let again = b.write().write(true);
+        assert!(!again.contains("after") && Book::read(again.as_bytes()).unwrap().order() == b.order());
+    }
 }
 
 /// Somebody who asks for a retake while a photo is still on its way gets both.
@@ -1348,6 +1385,27 @@ fn until(what: &str, ok: impl Fn() -> bool) {
     while !ok() {
         assert!(Instant::now() < end, "{what}");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A book that is thrown away while its pages are made leaves nothing behind that is told to be
+/// wrong, and they are made once it is brought back.
+#[test]
+fn a_book_may_go_while_its_pages_are_made() {
+    let c = start(none());
+    for wait in [0, 5, 20, 60, 120] {
+        let id = c.book("x");
+        for i in 0..4 {
+            c.import(&id, &sheet(i * 40));
+        }
+        std::thread::sleep(Duration::from_millis(wait));
+        c.app.lib.discard(&id, false).ok().unwrap();
+        until("somebody still works", || {
+            assert_eq!(c.app.lib.trouble(), None);
+            c.app.lib.at_rest()
+        });
+        c.app.lib.unbin(&id).ok().unwrap();
+        c.wait(&id, done(4));
     }
 }
 
@@ -1765,12 +1823,12 @@ fn originals_go_along_and_come_back() {
     wait(&b, 1);
     assert_eq!((is(&a, "raw", &ids[0]), is(&b, "raw", &ids[0]), is(&a, "removed", &ids[1])), ([false; 2], [true; 2], [true; 2]), "the laser image is not where its photo went");
     assert!(l.snapshot(&b).ok().unwrap().shots[0].laser && l.snapshot(&a).ok().unwrap().removed[0].shot.laser);
-    l.restore(&a, &ids[1..2], &[]).ok().unwrap();
+    l.restore(&a, &ids[1..2]).ok().unwrap();
     l.transfer(&b, &ids[..1], &a, "", &ids).ok().unwrap();
     wait(&a, 3);
     l.remove(&a, &ids[2..], false).ok().unwrap();
     assert_eq!((is(&a, "raw", &ids[2]), is(&a, "removed", &ids[2])), ([false; 2], [true; 2]));
-    l.restore(&a, &ids[2..], &[]).ok().unwrap();
+    l.restore(&a, &ids[2..]).ok().unwrap();
     assert_eq!((is(&a, "raw", &ids[2]), is(&a, "removed", &ids[2])), ([true; 2], [false; 2]));
     wait(&a, 3);
     l.transfer(&a, &ids[..1], &b, "", &[]).ok().unwrap();
@@ -1778,7 +1836,7 @@ fn originals_go_along_and_come_back() {
     assert!(calibrated(&a) && calibrated(&b), "pages made again would lie wrong");
     assert!(fs::read(l.raw_path(&b, &ids[0])).unwrap() == sheet(0), "a photo was changed");
     // A book that still holds something removed does not go when its last page is moved back.
-    let (new, went, _) = l.transfer(&a, &ids[1..], "", "y", &[]).ok().unwrap();
+    let (new, went) = l.transfer(&a, &ids[1..], "", "y", &[]).ok().map(|m| (m.to, m.shots)).unwrap();
     l.remove(&new, &ids[1..2], false).ok().unwrap();
     assert_eq!(went, ids[1..]);
     l.transfer(&new, &ids[2..], &a, "", &ids).ok().unwrap();
@@ -1822,7 +1880,7 @@ fn retakes_keep_their_settings_and_history() {
     let s = wait(&l);
     assert!(s.over.is_some_and(|o| o.turn == 90) && s.pages[0].w > s.pages[0].h, "settings lost");
     assert_eq!(s.under, [second.clone(), first]);
-    l.restore(&id, &[second.clone()], &[]).ok().unwrap();
+    l.restore(&id, &[second.clone()]).ok().unwrap();
     assert_eq!(wait(&l).id, second);
     l.close();
     drop(l);
@@ -1925,7 +1983,7 @@ fn what_can_be_brought_back_is() {
     let ids: Vec<String> = (0..2).map(|i| l.add(&id, &sheet(i * 40), Place::End, true, Duration::ZERO).ok().unwrap().id).collect();
     l.remove(&id, &ids, false).ok().unwrap();
     fs::remove_file(d.0.join(&id).join("removed").join(format!("{}.jpg", ids[0]))).unwrap();
-    assert!(l.restore(&id, &ids, &[]).is_err());
+    assert!(l.restore(&id, &ids).is_err());
     let undone = l.dir(&id).join("raw").join(format!("{}.jpg", ids[1])).exists();
     assert!(undone, "nothing refers to a photo that is back");
     assert_eq!(l.snapshot(&id).ok().unwrap().shots.iter().map(|s| &s.id).collect::<Vec<_>>(), [&ids[1]]);

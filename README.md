@@ -60,7 +60,8 @@ Also good to know:
 - Light on the computer: with a book of 300 pages open and nothing to do, it takes about 180 MB of memory,
   window included, and no processor time.
 - The photos are always kept. A book is a plain folder; change a setting and the whole book is made
-  again without scanning it again.
+  again without scanning it again. If the disk is full, photos and changes wait in memory, the window
+  says so, and they are saved as soon as there is room.
 - Projector mode with turn, zoom, freeze and pen. Without a scanner, drop photos into the window: JPEG,
   or whatever else the system can show, such as PNG, and HEIC on a Mac.
 - The interface speaks English, 繁體中文 and 简体中文.

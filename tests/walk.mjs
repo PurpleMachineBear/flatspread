@@ -11,7 +11,8 @@ import { begin, click, end, errors, ev, idle, key, lib, mod, send, text, until, 
 const [app, demo] = process.argv.slice(2, 4).map(p => resolve(p)), [walks = 10, first = 1, steps = 30] = process.argv.slice(4).map(Number);
 let seed = 0; const chance = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x80000000, below = n => Math.floor(chance() * n), one = l => l[below(l.length)];
 
-const done = () => ev('queue.then(() => refresh()).then(() => 1)'), rest = async () => { await done(); await until(idle); await until('!importing'); await done(); };
+// Once the open book was thrown away, none is.
+const done = () => ev('queue.then(() => refresh()).then(() => 1)'), rest = async () => { await done(); await until(`!S.book && !S.scanner.taking || ${idle}`); await until('!importing'); await done(); };
 const calm = async () => { for (let i = 0; i < 5 && await ev(`!!document.querySelector('dialog[open],.pop:not([hidden])') || sel.size > 0 || picking`); i++) { await key('Escape'); await wait(50); } };
 // All that can be seen of the books of this walk, once every photo is worked on
 let since = '';
@@ -105,7 +106,7 @@ async function walk(number) {
     const wrong = errors.splice(0).filter(e => !hurry || !/status of 4\d\d/.test(e)); // what the app refuses, it says
     if (wrong.length) throw Error(wrong.join('\n'));
     console.log(`ok   walk ${number}, ${log.length} steps`); return true;
-  } catch (e) { console.log(`FAIL walk ${number}: ${e.message}\n     after ${log.join(', ')}`); await calm().catch(() => {}); await ev('(all("dialog[open]").forEach(d => d.close()), over())').catch(() => {}); errors.length = 0; return false; }
+  } catch (e) { const now = await ev('JSON.stringify([S.book?.shots.filter(s => s.status === "queued"), S.scanner, S.trouble])').catch(() => ''); console.log(`FAIL walk ${number}: ${e.message}\n     after ${log.join(', ')}\n     with ${now}`); await calm().catch(() => {}); await ev('(all("dialog[open]").forEach(d => d.close()), over())').catch(() => {}); errors.length = 0; return false; }
 }
 
 let failed = 0;

@@ -31,6 +31,7 @@
   <button id="export" aria-haspopup="dialog">Export</button>
 </header>
 <div id="dead" class="note" hidden>Flatspread is not responding. Everything you scanned is safe. Please start it again.</div>
+<div id="full" class="note" hidden></div>
 <main>
   <section id="scan" aria-label="Scan" tabindex="-1" hidden>
     <div id="view">
@@ -98,6 +99,7 @@
 <div id="prefs" class="pop" role="dialog" aria-label="Settings" hidden>
   <label class="row"><span class="grow">Language</span><select id="lang"></select></label>
   <label class="switch"><input type="checkbox" role="switch" id="sound"><i></i><span>Sounds while scanning</span></label>
+  <details><summary>Keyboard</summary><div id="keyList"></div></details>
 </div>
 
 <dialog id="books" aria-labelledby="booksName">
@@ -135,7 +137,7 @@
     <p id="exWrong" class="note" hidden></p>
     <div class="row end"><button type="button" id="exFolder">Show exported files</button><span class="grow"></span><button class="primary" id="exGo" aria-describedby="exWarn">Export</button></div>
   </form>
-  <div id="exBusy" hidden><p id="exWhat"></p><progress id="exBar" aria-labelledby="exWhat"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
+  <div id="exBusy" hidden><p id="exWhat" tabindex="-1"></p><progress id="exBar" aria-labelledby="exWhat"></progress><div class="row end"><button id="exStop">Cancel</button></div></div>
   <div id="exDone" hidden>
     <p id="exFile"></p><p id="exFacts" class="dim"></p><p id="exPlace" class="dim small"></p><p id="exBad" class="note" hidden></p>
     <div class="row end"><button id="exShow"></button><button id="exOpen" class="primary">Open</button></div>

@@ -92,6 +92,12 @@ impl Reader {
         self.wake.notify_all();
     }
 
+    /// The pages of a book that are going to be read.
+    pub fn queue(&self, book: &str) -> HashSet<Leaf> {
+        let s = lock(&self.state);
+        if self.on(&s) { s.list.iter().filter(|p| p.book == book).cloned().collect() } else { HashSet::new() }
+    }
+
     /// Waits until these pages are read or cannot be, or until `stop`. `tell` hears how many are
     /// left.
     pub fn wait(&self, l: &Library, pages: &[Leaf], stop: &dyn Fn() -> bool, tell: &dyn Fn(usize)) {
@@ -174,8 +180,10 @@ impl Reader {
             let Some(p) = sent.front().cloned() else { continue };
             let gone = match h.answer(READING, &|| lock(&self.state).closed) {
                 Some(a) => {
-                    if text::read(a.as_bytes()).is_none() || sys::write_atomic(&file(l, &p), a.as_bytes()).is_err() {
+                    if text::read(a.as_bytes()).is_none() {
                         lock(&self.state).failed.insert(p.clone());
+                    } else if sys::write_atomic(&file(l, &p), a.as_bytes()).is_err() {
+                        // No room: it is read when somebody needs it, or at the next start.
                     } else if !current(l, &p) {
                         let _ = std::fs::remove_file(file(l, &p)); // replaced meanwhile
                     }

@@ -9,14 +9,16 @@ checked for **every** order, as far as a computer can go through them, and tried
 Each check starts with a small book, does everything that can be done to it, does everything to
 what comes of that, and so on, until nothing new appears. A rule is checked in every state. If one
 is broken, the check prints the shortest way there. This is called explicit-state model checking,
-which is what TLC does for TLA+. Here it runs the functions that the app itself uses, so there is
-no second description of them that could differ from the program.
+which is what TLC does for TLA+. Here it runs the functions that the app itself uses wherever that
+is possible. What had to be described a second time, and so could differ from the program, is named
+in the table.
 
 | Rule | How far it goes | What is run |
 |---|---|---|
-| Removed pages come back to their place, and no photo is lost or doubled | 4 photos, steps without limit | the code of the app |
+| Removed pages come back to their place, also when their neighbours go to another book and new pages come, and no photo is lost or doubled | 5 photos, steps without limit | the code of the app |
+| An order asked for by somebody who has not heard of the latest changes yet is still understood | 4 photos, every order, any of them taken again, one taken out | the code of the app |
 | What was decided about a page stays with it, however the photo is divided or turned; undo brings back what held | one photo with one or two pages | the code of the app |
-| Undo and redo give back the very order there was; a book made for something goes with it when that is undone, but never with a page that somebody removed | 4 photos, 4 steps that are remembered | the code for the book; the list of steps is rewritten, as it is JavaScript in the app |
+| Undo and redo give back the very order there was, in both books and also for the places of removed pages; a book made for something goes with it when that is undone, but never with a page that somebody removed | 3 photos in two books, 4 steps that are remembered; beyond that a sample, which proves nothing: 20,000 ways of 60 steps, with 6 photos and 12 steps remembered | the code for the book; the list of steps is rewritten, as it is JavaScript in the app |
 | Undo and redo give back all settings and looks, also of pages taken out or taken again meanwhile | 2 photos, 2 retakes, 3 steps | the same |
 | Pages that move to another book while they are marked or made again are neither lost, doubled nor outdated, and somebody makes those that are still to be made | 3 photos, 2 marks, 2 changes of their looks or retakes, 2 moves | the code of the app; the work itself is a model |
 | The files of a page are there as long as somebody needs them, and gone afterwards | one photo; worker, text recognition, export and user, in every order of their steps | the threads are a model, written by hand; what they do to the book is the code of the app |
@@ -28,6 +30,28 @@ of 64 bits are kept; that two states share both and one is therefore skipped is 
 
 **A check that cannot fail proves nothing.** So `every_precaution_is_needed` takes the precautions
 away one by one, and a mistake has to be found each time.
+
+## Every step on the disk
+
+The checks above know nothing of files. Two more let the app itself work on real folders, with
+nothing rewritten, through every one or two of 14 actions after each other (three with
+`PROOF_DEPTH=5`): retake, remove, put back, sort, mark, move, make or throw away a book, and more.
+
+- **It ends at any step.** Before every single write, renaming or deletion the app is stopped, and
+  started again; that start is stopped at every step as well. Then every photo has to be there once,
+  in its place, in the right book and marked as before, either as if the action had not begun or as
+  if it had been done.
+- **The disk refuses.** From every step on it is full, or cannot be written to, or just that one step
+  fails. What reports a failure has changed nothing; what was done holds, and is saved as soon as
+  that is possible; and if the app ends before, no photo is lost or doubled.
+
+Here, too, precautions were taken away to see whether that is noticed, once and by hand: 8 of 11
+were. All rules hold without the other three as well, which only tidy up at once what the next start
+would tidy up anyway.
+
+What they leave out: they take it that the disk writes things in the order in which it is asked to.
+After a power cut that need not be so. The app has the system write each file and folder out before
+it goes on, but no test here cuts the power.
 
 ## Any order: `tests/walk.mjs`
 

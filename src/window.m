@@ -6,6 +6,8 @@
 @property(strong) WKWebView *web;
 @property(strong) NSURL *url;
 @property void (*quit)(void);
+@property char *(*stake)(void);
+@property(copy) NSArray<NSString *> *choice; // to go back, or to quit all the same
 @end
 
 @implementation PLDelegate
@@ -33,6 +35,14 @@
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
+	const char *lost = self.stake();
+	if (lost) {
+		[self.win makeKeyAndOrderFront:nil]; // closing it may have been the reason
+		NSAlert *ask = [NSAlert new];
+		ask.messageText = @(lost);
+		for (NSString *t in self.choice) [ask addButtonWithTitle:t];
+		if ([ask runModal] != NSAlertSecondButtonReturn) return NSTerminateCancel;
+	}
 	// Disconnecting the scanner and storing what it still sends may take a moment. To say so,
 	// instead of refusing, lets macOS go on when it is logging out or shutting down.
 	[self.win orderOut:nil];
@@ -85,7 +95,7 @@ const char *systemLanguages(void) {
 }
 
 // The texts are those of the menus, in the order used below.
-void runWindow(const char *url, const char *const *texts, void (*quit)(void)) {
+void runWindow(const char *url, const char *const *texts, void (*quit)(void), char *(*stake)(void)) {
 	@autoreleasepool {
 		[NSApplication sharedApplication];
 		NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -93,6 +103,8 @@ void runWindow(const char *url, const char *const *texts, void (*quit)(void)) {
 		d = [PLDelegate new];
 		d.url = [NSURL URLWithString:@(url)];
 		d.quit = quit;
+		d.stake = stake;
+		d.choice = @[@(texts[16]), @(texts[17])];
 		NSApp.delegate = d;
 		NSMenu *bar = [NSMenu new], *app = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@(texts[2])];
 		item(app, @(texts[0]), @selector(hide:), @"h");

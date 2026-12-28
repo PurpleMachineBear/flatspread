@@ -5,9 +5,9 @@ use super::reader::{self, Leaf, Reader};
 use super::{msg, numbers, Changes, Fail};
 use crate::core::{self, layout::{Side, NO_PAGE}, pipeline::ColorMode, Options, Page, Shape};
 use crate::lang::say;
-use crate::sys::{self, lock, write_atomic, write_durable};
+use crate::sys::{self, delete, lock, rename, write_atomic, write_durable};
 use crate::{buf, jpeg, par, pdf, text};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,18 +22,21 @@ const NATIVE_DPI: f64 = NATIVE_W as f64 * 25.4 / core::layout::VIEW;
 const NATIVE_W: usize = 7424;
 
 /// Rises when processing improves; older pages are rebuilt from their originals.
-pub const ENGINE: i64 = 8;
-
-/// How many earlier photos are asked for what a lamp hides.
-const OLDER: usize = 3;
+pub const ENGINE: i64 = 9;
 
 const CALIBRATION: &str = "laser-calibration.bin";
 
 /// Marks the folder of a book that was thrown away.
 const BIN: &str = ".trash";
 
+/// The ending of what is noted beside a photo until its book is saved: where in it the photo goes.
+const PLACE: &str = "place";
+
 /// How long the memory of the last job is kept for the next one.
 const IDLE: Duration = Duration::from_secs(3);
+
+/// How long after what the disk refused it is tried again.
+const AGAIN: Duration = Duration::from_secs(3);
 
 type Res<T> = Result<T, Fail>;
 type Stamp = Option<(SystemTime, u64)>;
@@ -76,20 +79,18 @@ pub struct Wanted {
     pub name: String,                        // of the file; empty: that of the book
 }
 
-/// Where a new photo goes.
-#[derive(Clone, Copy)]
-pub enum Place<'a> {
-    End,
-    Of(&'a str),     // takes the place of this capture
-    Before(&'a str),
-}
-
 /// A photo that is on disk by now.
 pub struct Added {
     pub was: Option<String>, // the capture whose place it took
     pub lost: bool,          // it is at the end, because the capture that was to say where is not there
     pub id: String,
     pub saved: Res<()>, // whether book.json knows about it; else the next start enters it
+}
+
+/// Why a page could not be made: because of its photo, or the disk had no room for it.
+enum Why {
+    Photo(String),
+    Disk(String),
 }
 
 /// Hears about every finished capture: book, shot, blurred.
@@ -103,12 +104,21 @@ struct Open {
     made: u64,                   // changes so far, and how many of them are on the disk
     saved: u64,
     writing: bool, // book.json is changing right now, and by us
+    why: String,   // what keeps it from being saved, which is tried again
 }
 
 impl Open {
     fn new(book: Book, stamp: Stamp, text: u64) -> Self {
-        Open { book, stamp, text, gone: HashMap::new(), made: 0, saved: 0, writing: false }
+        Open { book, stamp, text, gone: HashMap::new(), made: 0, saved: 0, writing: false, why: String::new() }
     }
+}
+
+/// What came of `Library::transfer`
+pub struct Moved {
+    pub to: String,
+    pub shots: Vec<String>, // those that went
+    pub pages: usize,
+    pub order: Vec<String>, // of the book that they left, before that
 }
 
 #[derive(Clone)]
@@ -145,6 +155,8 @@ struct Jobs {
     list: VecDeque<Job>,
     now: Vec<Job>,         // in work
     idle: Option<Instant>, // when to give memory back
+    again: Option<Instant>, // when to save again what could not be saved
+    stuck: HashMap<String, (Instant, String)>, // books whose pages found no room: when to try again, and why
     closed: bool,
 }
 
@@ -169,17 +181,26 @@ enum Wish {
 
 impl Jobs {
     /// Takes out the next one that may be done now.
-    fn next(&mut self) -> Option<Job> {
+    fn next(&mut self, t: Instant) -> Option<Job> {
         if self.now.iter().any(|j| j.wish == Wish::Alone) {
             return None;
         }
-        let t = Instant::now();
         // The same one twice would write the same files.
-        let free = |j: &Job| j.from <= t && (j.wish != Wish::Alone || self.now.is_empty()) && !self.now.iter().any(|n| (&n.book, &n.shot) == (&j.book, &j.shot));
+        let free = |j: &Job| self.due(j) <= t && (j.wish != Wish::Alone || self.now.is_empty()) && !self.now.iter().any(|n| (&n.book, &n.shot) == (&j.book, &j.shot));
         let i = (0..self.list.len()).filter(|&i| free(&self.list[i])).min_by_key(|&i| self.list[i].wish)?;
         let j = self.list.remove(i)?;
         self.now.push(j.clone());
         Some(j)
+    }
+
+    /// When to look again, if nobody calls. What is due but not free waits for the one in work.
+    fn look(&self, now: Instant) -> Option<Instant> {
+        self.list.iter().map(|j| self.due(j)).chain(self.idle).chain(self.again).filter(|&t| t > now).min()
+    }
+
+    /// When it may be done.
+    fn due(&self, j: &Job) -> Instant {
+        self.stuck.get(&j.book).map_or(j.from, |s| s.0.max(j.from))
     }
 }
 
@@ -219,10 +240,11 @@ fn also(a: &Path, b: &Path) -> io::Result<()> {
     t.push(".tmp");
     let t = PathBuf::from(t);
     let _ = fs::remove_file(&t);
+    sys::fill()?;
     if fs::hard_link(a, &t).is_err() {
         fs::copy(a, &t).and_then(|_| File::options().write(true).open(&t)?.sync_all()).inspect_err(|_| drop(fs::remove_file(&t)))?;
     }
-    fs::rename(&t, b)?;
+    rename(&t, b).inspect_err(|_| drop(fs::remove_file(&t)))?;
     let _ = fs::remove_file(&t); // it stays if both were the same file already
     Ok(())
 }
@@ -280,18 +302,7 @@ pub struct Export {
 
 impl Library {
     pub fn open(root: &Path, changes: Arc<Changes>, reading: Option<reader::Setup>) -> Result<Arc<Library>, String> {
-        let fail = |e: io::Error| format!("{}: {e}", root.display());
-        fs::create_dir_all(root).map_err(fail)?;
-        let guard = hold(root)?;
-        let l = Library { root: root.into(), books: Mutex::default(), saving: Mutex::default(), moving: Mutex::default(), broken: Mutex::default(), bin: Mutex::default(), exporting: Mutex::default(), mapping: Mutex::default(), printed: Mutex::default(), jobs: Mutex::default(), wake: Condvar::new(), changes, done: Mutex::default(), workers: Mutex::default(), reader: Reader::new(reading), _guard: guard };
-        for e in fs::read_dir(root).map_err(fail)?.flatten() {
-            let id = e.file_name().to_string_lossy().into_owned();
-            if is_id(&id) && e.path().is_dir() {
-                l.take_in(id);
-            }
-        }
-        l.sweep(&root.join("exports"));
-        let l = Arc::new(l);
+        let l = Arc::new(Library::read(root, changes, reading)?);
         let (a, b) = (l.clone(), l.clone());
         // One photo does not keep many cores busy all the time.
         for a in std::iter::repeat_n(a, if par::threads() < 8 { 1 } else { 2 }) {
@@ -306,8 +317,36 @@ impl Library {
         Ok(l)
     }
 
-    /// Reads one book from disk.
-    fn take_in(&self, id: String) {
+    /// `open` without anybody who makes pages yet.
+    pub fn read(root: &Path, changes: Arc<Changes>, reading: Option<reader::Setup>) -> Result<Library, String> {
+        let fail = |e: io::Error| format!("{}: {e}", root.display());
+        fs::create_dir_all(root).map_err(fail)?;
+        let guard = hold(root)?;
+        let l = Library { root: root.into(), books: Mutex::default(), saving: Mutex::default(), moving: Mutex::default(), broken: Mutex::default(), bin: Mutex::default(), exporting: Mutex::default(), mapping: Mutex::default(), printed: Mutex::default(), jobs: Mutex::default(), wake: Condvar::new(), changes, done: Mutex::default(), workers: Mutex::default(), reader: Reader::new(reading), _guard: guard };
+        let mut ids: Vec<String> = fs::read_dir(root).map_err(fail)?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|id| is_id(id)).collect();
+        ids.sort();
+        let mut all: Vec<Open> = ids.into_iter().filter_map(|id| l.take_in(id)).collect();
+        l.sort_out(&mut all.iter_mut().collect::<Vec<_>>());
+        for o in all {
+            l.show(o);
+        }
+        l.sweep(&root.join("exports"));
+        Ok(l)
+    }
+
+    /// Lists a book that was read, or not if it was thrown away last time, when the app ended
+    /// before it could go.
+    fn show(&self, o: Open) {
+        let (id, made) = (o.book.id.clone(), o.made);
+        if self.dir(&id).join(BIN).exists() {
+            return lock(&self.bin).push(o);
+        }
+        self.resume(o);
+        let _ = self.save(&id, made);
+    }
+
+    /// Reads one book from disk. One that cannot be read is noted.
+    fn take_in(&self, id: String) -> Option<Open> {
         let d = self.dir(&id);
         let file = d.join("book.json");
         let (at, text) = (stamp(&file), fs::read(&file));
@@ -315,26 +354,74 @@ impl Library {
             Ok(b) => Book::read(b).filter(|b| b.id == id),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Without the file, the photos still make a book.
-                let mut b = self.salvaged(&id, b"");
-                self.adopt(&mut b);
-                if b.shots.is_empty() {
-                    return;
+                if !self.found(&id).raw.iter().any(|f| f.ends_with(".jpg")) {
+                    return None;
                 }
-                Some(b)
+                Some(self.salvaged(&id, b""))
             }
             Err(_) => None,
         };
-        let Some(mut book) = book else { return lock(&self.broken).push(id) };
+        let Some(book) = book else {
+            lock(&self.broken).push(id);
+            return None;
+        };
         for d in ["raw", "pages", "removed"] {
             let _ = fs::create_dir_all(self.dir(&id).join(d));
             self.sweep(&self.dir(&id).join(d));
         }
-        self.adopt(&mut book);
-        if d.join(BIN).exists() {
-            // Thrown away last time, when the app ended before it could go.
-            return lock(&self.bin).push(Open::new(book, at, 0));
+        Some(Open::new(book, at, hash(&text.unwrap_or_default())))
+    }
+
+    /// The photos that are in the folders of a book.
+    fn found(&self, book: &str) -> Found {
+        let names = |d: &str| fs::read_dir(self.dir(book).join(d)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.ends_with(".jpg") && is_id(whose(n))).collect();
+        Found { raw: names("raw"), removed: names("removed") }
+    }
+
+    /// Whatever the app was at when it ended, and whatever the disk had no room for: has each photo
+    /// be in one book, enters those that no book knows, and puts files where they belong. `proofs.rs`
+    /// has it end at every step of all that changes books.
+    fn sort_out(&self, all: &mut [&mut Open]) {
+        let look = |all: &[&mut Open]| -> Vec<Found> { all.iter().map(|o| self.found(&o.book.id)).collect() };
+        let unsure: BTreeSet<String> = lock(&self.broken).iter().map(|id| self.found(id)).flat_map(|f| f.raw.into_iter().chain(f.removed)).collect();
+        let mut changed = one_place(&mut all.iter_mut().map(|o| &mut o.book).collect::<Vec<_>>());
+        // Those that an undo knows belong to no page now.
+        for o in all.iter() {
+            o.gone.keys().filter(|id| o.book.holds(id) != Some(true)).for_each(|id| drop(self.put_away(&o.book.id, id)));
         }
-        self.resume(Open::new(book, at, hash(&text.unwrap_or_default())));
+        let mut found = look(all);
+        let new = unknown(&all.iter().map(|o| &o.book).collect::<Vec<_>>(), &found, &unsure);
+        for (k, id) in new {
+            changed[k] |= self.adopt(&mut all[k].book, id);
+        }
+        let mut tidy = BTreeSet::new();
+        let place = |(k, out): (usize, bool), file: &str| self.dir(&all[k].book.id).join(if out { "removed" } else { "raw" }).join(file);
+        let books: Vec<&Book> = all.iter().map(|o| &o.book).collect();
+        // Where one is to go, another one may be that has to go first.
+        for _ in 0..3 {
+            for s in strays(&books, &found, &unsure) {
+                let is = place(s.is, &s.file);
+                let size = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
+                let _ = match s.twin.map(|t| place(t, &s.file)) {
+                    None => rename(&is, &place(s.to, &s.file)),
+                    Some(t) if size(&t) == size(&is) => delete(&is),
+                    Some(_) => Ok(()),
+                };
+                tidy.insert(s.is.0);
+            }
+            found = books.iter().map(|b| self.found(&b.id)).collect();
+        }
+        for (k, o) in all.iter_mut().enumerate() {
+            o.made += changed[k] as u64;
+            for f in fs::read_dir(self.dir(&o.book.id).join("raw")).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == PLACE)) {
+                if !changed[k] {
+                    let _ = delete(&f.path()); // the book itself knows by now
+                }
+            }
+            if tidy.contains(&k) && !self.held(&o.book.id) {
+                self.clear(&o.book, &[]);
+            }
+        }
     }
 
     /// What a damaged or missing book.json still tells about a book.
@@ -346,7 +433,19 @@ impl Library {
             (Some(y), Some(m), Some(d), Some(h), Some(n)) => format!("{y}-{m}-{d} {h}:{n}"),
             _ => t.minute(),
         };
-        Book::salvage(text, id, t.rfc3339(), title)
+        let mut b = Book::salvage(text, id, t.rfc3339(), title);
+        let files = self.found(id);
+        for file in files.removed.iter().filter(|f| f.strip_suffix(".jpg") == Some(whose(f)) && b.holds(whose(f)).is_none()).collect::<Vec<_>>() {
+            // Names start with the time, so this is where it was at first.
+            let after = files.raw.range(..file.clone()).next_back().map(|f| whose(f));
+            if let Some(shot) = self.photo(id, "removed", whose(file)) {
+                b.rearrange(|b, all| {
+                    all.insert(after.and_then(|a| all.iter().position(|id| id == a)).map_or(0, |i| i + 1), shot.id.clone());
+                    b.removed.push(Removed { place: 0, undone: false, shot });
+                });
+            }
+        }
+        b
     }
 
     /// Makes a book again whose book.json cannot be read: from what of it is good, and the photos.
@@ -363,7 +462,14 @@ impl Library {
         let book = self.salvaged(id, &text);
         write_durable(&file, book.write().write(true).as_bytes())?;
         lock(&self.broken).retain(|b| b != id);
-        self.take_in(id.into());
+        let _one = lock(&self.moving);
+        if let Some(mut o) = self.take_in(id.into()) {
+            {
+                let mut books = lock(&self.books);
+                self.sort_out(&mut books.values_mut().chain([&mut o]).collect::<Vec<_>>());
+            }
+            self.show(o);
+        }
         self.changes.bump();
         Ok(())
     }
@@ -377,22 +483,31 @@ impl Library {
         }
     }
 
-    /// Adds photos that are on disk but were never entered, because the disk was full or
-    /// another program had changed the book.
-    fn adopt(&self, book: &mut Book) {
-        let raw = self.dir(&book.id).join("raw");
-        let mut lost: Vec<String> = fs::read_dir(&raw).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".jpg")?.to_string())).filter(|id| is_id(id) && book.find(id).is_none()).collect();
-        lost.sort();
-        for id in lost {
-            let file = self.raw_path(&book.id, &id);
-            let head = File::open(&file).and_then(|f| { let mut b = Vec::new(); f.take(1 << 18).read_to_end(&mut b).map(|_| b) }).unwrap_or_default();
-            let Ok((w, h)) = jpeg::size(&head) else { continue };
-            let at = fs::metadata(&file).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
-            let laser = raw.join(format!("{id}.laser.jpg")).exists();
-            // Names start with the time, so this is where it would have been.
-            let i = book.shots.iter().rposition(|s| s.id < id).map_or(0, |i| i + 1);
-            book.shots.insert(i, Shot::new(id, sys::local(at).rfc3339(), dpi_of(&head, w.max(h), laser), laser));
+    /// A capture made from the photo in this folder of a book.
+    fn photo(&self, book: &str, folder: &str, id: &str) -> Option<Shot> {
+        let dir = self.dir(book).join(folder);
+        let file = dir.join(format!("{id}.jpg"));
+        let head = File::open(&file).and_then(|f| { let mut b = Vec::new(); f.take(1 << 18).read_to_end(&mut b).map(|_| b) }).unwrap_or_default();
+        let (w, h) = jpeg::size(&head).ok()?;
+        let at = fs::metadata(&file).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
+        let laser = dir.join(format!("{id}.laser.jpg")).exists();
+        Some(Shot::new(id.into(), sys::local(at).rfc3339(), dpi_of(&head, w.max(h), laser), laser))
+    }
+
+    /// Adds a photo that is on disk but was never entered, because the app ended, the disk was full
+    /// or another program had changed the book.
+    fn adopt(&self, book: &mut Book, id: String) -> bool {
+        let Some(shot) = self.photo(&book.id, "raw", &id) else { return false };
+        let at = fs::read_to_string(self.raw_path(&book.id, &id).with_extension(PLACE)).unwrap_or_default();
+        match Place::read(&at) {
+            Place::End => {
+                // Names start with the time, so this is where it would have been.
+                let i = book.shots.iter().rfind(|s| s.id < id).and_then(|s| book.place(&s.id)).map_or(0, |i| i + 1);
+                book.insert(i, shot);
+            }
+            place => drop(book.enter(shot, place)),
         }
+        true
     }
 
     /// Whether every page of a finished capture is there; a power cut can lose them.
@@ -463,8 +578,7 @@ impl Library {
         for t in std::mem::take(&mut *lock(&self.workers)) {
             let _ = t.join();
         }
-        let ids: Vec<String> = lock(&self.books).keys().cloned().collect();
-        ids.iter().for_each(|id| drop(self.save(id, u64::MAX)));
+        self.catch_up();
         let end = Instant::now() + Duration::from_secs(5);
         while lock(&self.exporting).is_some() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10)); // it takes its unfinished file away
@@ -499,6 +613,7 @@ impl Library {
 
     /// Sees that the first `made` changes to a book are on the disk. One save takes along every
     /// change made until it starts, so of many threads that wait here only the next one writes.
+    /// What the disk refuses stays as it is in the app, and is tried again.
     fn save(&self, id: &str, made: u64) -> Res<()> {
         let _one = lock(&self.saving);
         let (text, all) = match lock(&self.books).get_mut(id) {
@@ -509,26 +624,83 @@ impl Library {
             _ => return Ok(()),
         };
         let r = self.write(id, &text);
-        if let Some(o) = lock(&self.books).get_mut(id) {
-            o.writing = false;
-            if let Ok(now) = &r {
+        let mut books = lock(&self.books);
+        let Some(mut o) = books.remove(id) else { return r.map(|_| ()) };
+        o.writing = false;
+        o.why.clear();
+        match &r {
+            Ok(now) => {
                 ((o.stamp, o.text), o.saved) = (*now, all);
+                // What moved here is on the disk, so where it was needs no note of it any more.
+                if o.made == all {
+                    for from in books.values_mut().filter(|b| b.book.sent.iter().any(|r| o.book.holds(&r.shot.id).is_some())) {
+                        from.book.arrived(|id| o.book.holds(id).is_some());
+                        from.made += 1;
+                    }
+                }
+            }
+            Err(e) => {
+                o.why.clone_from(&e.msg);
+                lock(&self.jobs).again = Some(Instant::now() + AGAIN);
+                self.wake.notify_all();
             }
         }
+        books.insert(id.into(), o);
         r.map(|_| ())
     }
 
+    /// Saves what could not be saved before. When all is, files are put where they belong.
+    pub fn catch_up(&self) {
+        let _one = lock(&self.moving);
+        let late = || lock(&self.books).iter().filter(|(_, o)| o.saved < o.made).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        // One that is saved may tell another one so.
+        for _ in 0..2 {
+            late().iter().for_each(|id| drop(self.save(id, u64::MAX)));
+        }
+        if late().is_empty() {
+            let mut books = lock(&self.books);
+            let mut bin = lock(&self.bin);
+            self.sort_out(&mut books.values_mut().chain(bin.iter_mut()).collect::<Vec<_>>());
+            books.values().for_each(|o| self.reader.later(self, leaves(&o.book)));
+        }
+        self.changes.bump();
+    }
+
+    /// What the disk refuses, if anything: a book cannot be saved, or there is no room for pages.
+    /// Both are tried again until it works.
+    pub fn trouble(&self) -> Option<String> {
+        let unsaved = lock(&self.books).values().map(|o| &o.why).find(|w| !w.is_empty()).cloned();
+        unsaved.or_else(|| lock(&self.jobs).stuck.values().next().map(|s| s.1.clone()))
+    }
+
+    #[cfg(test)]
+    pub fn at_rest(&self) -> bool {
+        let q = lock(&self.jobs);
+        q.list.is_empty() && q.now.is_empty()
+    }
+
+    /// Whether something would be lost if the app ended now.
+    pub fn unsaved(&self) -> bool {
+        lock(&self.books).values().any(|o| o.saved < o.made && !o.why.is_empty())
+    }
+
     pub fn create(&self, title: &str) -> Res<Book> {
+        self.create_with(title, Options::default())
+    }
+    fn create_with(&self, title: &str, options: Options) -> Res<Book> {
         let now = sys::now();
         let title = title.trim();
         let title = if title.is_empty() { now.minute() } else { title.to_string() };
-        let book = Book { id: new_id(), title, created: now.rfc3339(), options: Options::default(), more: Vec::new(), shots: Vec::new(), removed: Vec::new(), extra: Vec::new() };
-        for d in ["raw", "pages", "removed"] {
-            fs::create_dir_all(self.dir(&book.id).join(d))?;
-        }
+        let book = Book { id: new_id(), title, created: now.rfc3339(), options, more: Vec::new(), shots: Vec::new(), removed: Vec::new(), sent: Vec::new(), extra: Vec::new() };
         let mut o = Open::new(book.clone(), None, 0);
         let text = o.book.write().write(true);
-        (o.stamp, o.text) = self.write(&book.id, &text)?;
+        let write = || {
+            for d in ["raw", "pages", "removed"] {
+                fs::create_dir_all(self.dir(&book.id).join(d))?;
+            }
+            self.write(&book.id, &text)
+        };
+        (o.stamp, o.text) = write().inspect_err(|_| drop(fs::remove_dir_all(self.dir(&book.id))))?;
         lock(&self.books).insert(book.id.clone(), o);
         self.changes.bump();
         Ok(book)
@@ -550,35 +722,51 @@ impl Library {
     }
 
     /// Changes a copy of a book and puts it in place, tells listeners, and returns when it is saved.
+    /// If the disk refuses, the change holds all the same, and `trouble` says so until it is saved.
     fn edit<T>(&self, id: &str, f: impl FnOnce(&mut Open) -> Res<T>) -> Res<T> {
         self.edit_then(id, f, |_| ())
     }
 
-    /// `edit` that goes on with `next` as soon as the change is in place. If the disk refuses, it
-    /// stays there, and the next save includes it.
+    /// `edit` that goes on with `next` as soon as the change is in place.
     fn edit_then<T>(&self, id: &str, f: impl FnOnce(&mut Open) -> Res<T>, next: impl FnOnce(&T)) -> Res<T> {
         let (r, made) = {
             let mut books = lock(&self.books);
-            let mut new = self.copy(&books, id)?;
+            let mut new = match self.copy(&books, id) {
+                Ok(new) => new,
+                Err(e) => {
+                    if let Some(o) = books.get_mut(id) {
+                        o.why.clone_from(&e.msg);
+                    }
+                    drop(books);
+                    self.changes.bump();
+                    return Err(e);
+                }
+            };
             let (r, made) = (f(&mut new)?, new.made);
             books.insert(id.into(), new);
             (r, made)
         };
         self.changes.bump();
         next(&r);
-        self.save(id, made)?;
+        let _ = self.save(id, made);
         Ok(r)
+    }
+
+    /// Whether nobody else has changed the book.json of a book.
+    fn same(&self, o: &Open) -> Res<()> {
+        let file = self.dir(&o.book.id).join("book.json");
+        // A backup or a sync may touch the file without changing it.
+        if !o.writing && o.stamp != stamp(&file) && !fs::read(&file).is_ok_and(|b| hash(&b) == o.text) {
+            return Err(Fail { code: 409, msg: msg::CHANGED.into() });
+        }
+        Ok(())
     }
 
     /// A copy of a book to be changed and put in its place.
     fn copy(&self, books: &HashMap<String, Open>, id: &str) -> Res<Open> {
         let o = books.get(id).ok_or_else(Fail::not_found)?;
-        let file = self.dir(id).join("book.json");
-        // A backup or a sync may touch the file without changing it.
-        if !o.writing && o.stamp != stamp(&file) && !fs::read(&file).is_ok_and(|b| hash(&b) == o.text) {
-            return Err(Fail { code: 409, msg: msg::CHANGED.into() });
-        }
-        Ok(Open { book: o.book.clone(), gone: o.gone.clone(), made: o.made + 1, ..*o })
+        self.same(o)?;
+        Ok(Open { book: o.book.clone(), gone: o.gone.clone(), made: o.made + 1, why: o.why.clone(), ..*o })
     }
 
     /// `edit`, then processes the captures (and revisions) that f names, saved or not.
@@ -593,48 +781,51 @@ impl Library {
     pub fn add(&self, book: &str, jpg: &[u8], place: Place, scanned: bool, wait: Duration) -> Res<Added> {
         let (w, h) = jpeg::size(jpg).map_err(Fail::bad)?;
         self.snapshot(book)?;
-        let mut s = Shot::new(new_id(), sys::now().rfc3339(), dpi_of(jpg, w.max(h), scanned), false);
+        let s = Shot::new(new_id(), sys::now().rfc3339(), dpi_of(jpg, w.max(h), scanned), false);
         let id = s.id.clone();
         let raw = self.raw_path(book, &id);
-        write_atomic(&raw, jpg)?;
+        let note = raw.with_extension(PLACE);
+        let _one = lock(&self.moving);
+        if let Some(at) = place.write() {
+            let _ = write_atomic(&note, at.as_bytes());
+        }
+        write_atomic(&raw, jpg).inspect_err(|_| drop(delete(&note)))?;
         let (mut old, mut lost, mut kept) = (None, false, Ok(()));
         let enter = |o: &mut Open| {
-            // One for a page that was taken out meanwhile goes where that was.
-            let (at, takes) = match place {
-                Place::End => (None, false),
-                Place::Of(id) => o.book.now(id).map_or_else(|| (o.book.place(id), false), |i| (Some(i), true)),
-                Place::Before(id) => (o.book.place(id), false),
-            };
-            lost = at.is_none() && !matches!(place, Place::End);
-            match at {
-                Some(i) if takes => {
-                    let was = &o.book.shots[i];
-                    (s.over, s.more, s.out, s.way) = (was.over.clone(), was.more.clone(), was.out.clone(), was.way); // whether it is fine is not known
-                    // The same pages will be on it, and they stay in or out of the export.
-                    s.pages = was.pages.iter().map(|p| PageInfo { side: p.side.clone(), w: p.w, h: p.h, hidden: p.hidden, ..Default::default() }).collect();
-                    // What a lamp hides in this photo may be seen in those before it.
-                    s.under = std::iter::once(&o.book.shots[i].id).chain(&o.book.shots[i].under).take(OLDER).cloned().collect();
-                    let by = s.id.clone();
-                    let shot = o.book.replace(i, s);
-                    old = Some(shot.id.clone());
-                    o.gone.insert(shot.id.clone(), Gone { at: i, shot, by });
-                }
-                _ => o.book.shots.insert(at.unwrap_or(o.book.shots.len()), s),
+            let was;
+            (was, lost) = o.book.enter(s, place);
+            if let Some((at, shot)) = was {
+                old = Some(shot.id.clone());
+                o.gone.insert(shot.id.clone(), Gone { at, shot, by: id.clone() });
             }
             Ok(())
         };
-        let _one = lock(&self.moving);
         // Its pages are made while the photo goes to the disk, which comes before the book.
-        let saved = self.edit_then(book, enter, |_| {
+        let entered = self.edit_then(book, enter, |_| {
             self.enqueue(book, &id, 0, Wish::New, wait);
             kept = sys::sync(&raw);
         });
-        let saved = saved.and(kept.map_err(Fail::from));
-        // Until the book is saved, book.json still names the old one.
-        if let (Ok(()), Some(old)) = (&saved, &old) {
-            self.retire(book, old);
+        if let (Err(_), false) = (&entered, scanned) {
+            // Whoever imports it still has it, and will do so again.
+            let _ = (delete(&raw), delete(&note));
+            return Err(entered.unwrap_err());
         }
-        Ok(Added { was: old, lost, id, saved })
+        if let Some(old) = &old {
+            self.retire(book, &[old]);
+        }
+        let saved = entered.and_then(|_| self.saved(book));
+        if saved.is_ok() {
+            let _ = delete(&note);
+        }
+        Ok(Added { was: old, lost, id, saved: saved.and(kept.map_err(Fail::from)) })
+    }
+
+    /// Whether the disk has all changes of a book.
+    fn saved(&self, book: &str) -> Res<()> {
+        match lock(&self.books).get(book) {
+            Some(o) if o.saved < o.made && !o.why.is_empty() => Err(Fail { code: 500, msg: o.why.clone() }),
+            _ => Ok(()),
+        }
     }
 
     /// Attaches the laser image, and the calibration for later use. It follows its photo, which was
@@ -667,14 +858,16 @@ impl Library {
         Ok(sys::sync(&file)?)
     }
 
-    /// Moves the originals to the book's "removed" folder; nothing is destroyed. The book no
-    /// longer refers to them by now, so a crash half way loses nothing.
-    fn retire(&self, book: &str, shot: &str) {
+    /// Moves the originals of captures to the book's "removed" folder; nothing is destroyed. If the
+    /// app ends before the book is saved, or half way, the next start puts them where that says.
+    fn retire(&self, book: &str, shots: &[&str]) {
+        shots.iter().for_each(|s| drop(self.put_away(book, s)));
+        self.tidy(book, shots);
+    }
+    fn put_away(&self, book: &str, shot: &str) -> io::Result<()> {
         let d = self.dir(book);
-        for n in [format!("{shot}.jpg"), format!("{shot}.laser.jpg")] {
-            let _ = fs::rename(d.join("raw").join(&n), d.join("removed").join(&n));
-        }
-        self.tidy(book, &[shot]);
+        let go = |n: String| if d.join("raw").join(&n).exists() { rename(&d.join("raw").join(&n), &d.join("removed").join(&n)) } else { Ok(()) };
+        [format!("{shot}.jpg"), format!("{shot}.laser.jpg")].map(go).into_iter().collect()
     }
 
     /// Whether an export is in work that needs the pages of this book as they were when it began.
@@ -690,13 +883,18 @@ impl Library {
         if self.held(book) {
             return; // it is done when the export has ended
         }
-        let Ok(b) = self.snapshot(book) else { return };
-        for e in fs::read_dir(self.dir(book).join("pages")).into_iter().flatten().flatten() {
+        if let Ok(b) = self.snapshot(book) {
+            self.clear(&b, shots);
+        }
+    }
+    fn clear(&self, b: &Book, shots: &[&str]) {
+        let shots: BTreeSet<&str> = shots.iter().copied().collect();
+        for e in fs::read_dir(self.dir(&b.id).join("pages")).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             let Some((shot, r)) = n.split_once("_r") else { continue };
             let Some(rev) = r.split('_').next().and_then(|r| r.parse::<i64>().ok()) else { continue };
-            if (shots.is_empty() || shots.contains(&shot)) && unused(&b, shot, rev) {
-                let _ = fs::remove_file(e.path());
+            if (shots.is_empty() || shots.contains(shot)) && unused(b, shot, rev) {
+                let _ = delete(&e.path());
             }
         }
     }
@@ -705,18 +903,17 @@ impl Library {
     /// gone is left out. `undone` says that this takes back their capture. Returns those that went.
     pub fn remove(&self, book: &str, shots: &[String], undone: bool) -> Res<Vec<String>> {
         let _one = lock(&self.moving);
-        let went = self.edit(book, |o| {
+        let take = |o: &mut Open| {
             let went: Vec<String> = shots.iter().filter_map(|s| o.book.now(s).map(|i| o.book.take_out(i, undone))).collect();
             if went.is_empty() { Err(Fail::not_found()) } else { Ok(went) }
-        })?;
-        went.iter().for_each(|s| self.retire(book, s));
-        Ok(went)
+        };
+        self.edit_then(book, take, |went| self.retire(book, &went.iter().map(String::as_str).collect::<Vec<_>>()))
     }
 
     /// Brings back captures that were removed, or replaced since the app started, named in the
     /// order they went. One that took the place of another goes in turn, and can be brought back
-    /// just the same. `order` is what the book is to look like afterwards, for an undo.
-    pub fn restore(&self, book: &str, shots: &[String], order: &[String]) -> Res<()> {
+    /// just the same.
+    pub fn restore(&self, book: &str, shots: &[String]) -> Res<()> {
         let _one = lock(&self.moving);
         let (mut out, mut failed) = (Vec::new(), None);
         self.edit_and_run(book, Wish::Changed, |o, run| {
@@ -726,13 +923,19 @@ impl Library {
                 }
                 // One whose photo cannot be had must not keep the others from coming back.
                 let d = self.dir(book);
-                let back = |n: String| fs::rename(d.join("removed").join(&n), d.join("raw").join(&n));
+                let back = |n: String| match d.join("raw").join(&n) {
+                    there if there.exists() => Ok(()), // it could not be put away
+                    there => rename(&d.join("removed").join(&n), &there),
+                };
                 let taken = o.book.removed.iter().position(|r| r.shot.id == *shot);
                 let known = taken.is_some() || o.gone.contains_key(shot);
                 if let Err(e) = if known { back(format!("{shot}.jpg")).map_err(Fail::from) } else { Err(Fail::not_found()) } {
-                    failed = Some(e);
-                    if !d.join("removed").join(format!("{shot}.jpg")).exists() {
-                        o.book.removed.retain(|r| r.shot.id != *shot); // somebody emptied the folder
+                    if d.join("removed").join(format!("{shot}.jpg")).exists() {
+                        failed = Some(e);
+                    } else {
+                        // Somebody emptied the folder, so it is gone for good.
+                        failed = Some(Fail { code: 404, ..e });
+                        o.book.rearrange(|b, _| b.removed.retain(|r| r.shot.id != *shot));
                     }
                     continue;
                 }
@@ -745,11 +948,24 @@ impl Library {
                     run.push((s.id.clone(), s.rev));
                 };
                 if let Some(k) = taken {
-                    let i = o.book.put_back(k, order);
+                    let i = o.book.put_back(k);
                     again(&mut o.book.shots[i]);
                     continue;
                 }
                 let Some(Gone { at, shot: mut s, by }) = o.gone.remove(shot) else { continue };
+                // Nothing in the saved book will name the one that goes now, so its photo has to be
+                // away before that. If it stays, so does everything.
+                if o.book.find(&by).is_some() {
+                    if let Err(e) = self.put_away(book, &by) {
+                        for n in ["", ".laser"] {
+                            let _ = back(format!("{by}{n}.jpg"));
+                        }
+                        let _ = self.put_away(book, shot);
+                        failed = Some(e.into());
+                        o.gone.insert(shot.clone(), Gone { at, shot: s, by });
+                        continue;
+                    }
+                }
                 again(&mut s);
                 match o.book.find(&by) {
                     Some(i) => {
@@ -757,38 +973,36 @@ impl Library {
                         out.push(newer.id.clone());
                         o.gone.insert(newer.id.clone(), Gone { at: i, shot: newer, by: shot.clone() });
                     }
-                    None => o.book.shots.insert(at.min(o.book.shots.len()), s),
+                    None => {
+                        let i = o.book.place(&by).or_else(|| o.book.place(&o.book.shots.get(at)?.id));
+                        o.book.insert(i.unwrap_or(usize::MAX), s);
+                    }
                 }
             }
             Ok(())
         })?;
-        out.iter().for_each(|s| self.retire(book, s));
+        if !out.is_empty() {
+            self.tidy(book, &out.iter().map(String::as_str).collect::<Vec<_>>());
+        }
         failed.map_or(Ok(()), Err)
     }
 
     /// Moves captures to another book, or to a new one if `to` is empty. They keep the look they
     /// have. One taken again meanwhile goes in its stead, and one that is gone is left out. `order`
-    /// is what the other book is to look like afterwards, for an undo; else they come last. Returns
-    /// the book, those that went, and how many pages that are.
-    pub fn transfer(&self, from: &str, shots: &[String], to: &str, title: &str, order: &[String]) -> Res<(String, Vec<String>, usize)> {
+    /// is what the other book is to look like afterwards, for an undo; else they come last.
+    pub fn transfer(&self, from: &str, shots: &[String], to: &str, title: &str, order: &[String]) -> Res<Moved> {
         let _one = lock(&self.moving);
         let b = self.snapshot(from)?;
         if from == to || !shots.iter().any(|s| b.now(s).is_some()) {
             return Err(Fail::not_found());
         }
         let new = to.is_empty();
-        let to = if new {
-            let new = self.create(title)?.id;
-            self.edit(&new, |o| Ok(o.book.options = b.options.clone()))?;
-            new
-        } else {
-            self.snapshot(to)?.id
-        };
+        let to = if new { self.create_with(title, b.options.clone())?.id } else { self.snapshot(to)?.id };
         // Whoever marks one of them just now has it go as marked.
         let r = loop {
             match self.carry(from, shots, &to, order) {
                 Ok(None) => continue,
-                Ok(Some((went, pages))) => break Ok((to.clone(), went, pages)),
+                Ok(Some(moved)) => break Ok(moved),
                 Err(e) => break Err(e),
             }
         };
@@ -799,7 +1013,7 @@ impl Library {
     }
 
     /// Carries out one attempt of `transfer`. Returns nothing if somebody changed one of them.
-    fn carry(&self, from: &str, shots: &[String], to: &str, order: &[String]) -> Res<Option<(Vec<String>, usize)>> {
+    fn carry(&self, from: &str, shots: &[String], to: &str, order: &[String]) -> Res<Option<Moved>> {
         let b = self.snapshot(from)?;
         let shots: Vec<String> = shots.iter().filter_map(|s| Some(b.shots[b.now(s)?].id.clone())).collect();
         let seen: Vec<Shot> = b.shots.into_iter().filter(|s| shots.contains(&s.id)).collect();
@@ -823,10 +1037,11 @@ impl Library {
         let pages = fs::read_dir(src.join("pages"))?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| made(n));
         files.extend(pages.map(|n| Path::new("pages").join(n)));
         let copied: Vec<PathBuf> = files.iter().chain(&stay).map(|f| dst.join(f)).filter(|f| !f.exists()).collect();
+        let undo = || copied.iter().for_each(|f| drop(delete(f)));
         for f in files.iter().chain(&stay) {
             let (a, b) = (src.join(f), dst.join(f));
             if a.exists() {
-                also(&a, &b)?;
+                also(&a, &b).inspect_err(|_| undo())?;
             }
         }
         for d in ["raw", "removed", "pages"] {
@@ -834,27 +1049,30 @@ impl Library {
         }
         // They leave one book and enter the other in one step, which others see before or after.
         let mut busy = Vec::new();
-        let made = {
+        let (made, was) = {
             let mut books = lock(&self.books);
-            let (mut a, mut b) = (self.copy(&books, from)?, self.copy(&books, to)?);
+            let both = self.copy(&books, from).and_then(|a| Ok((a, self.copy(&books, to)?)));
+            let (mut a, mut b) = both.inspect_err(|_| undo())?;
+            let was = a.book.order();
             if !carry(&mut a.book, &mut b.book, &seen, order) {
-                copied.iter().for_each(|f| drop(fs::remove_file(f)));
+                undo();
                 return Ok(None);
             }
             let made = (a.made, b.made);
             busy.extend(b.book.shots.iter().filter(|s| s.status == Status::Queued && shots.contains(&s.id)).map(|s| (s.id.clone(), s.rev)));
             books.insert(from.into(), a);
             books.insert(to.into(), b);
-            made
+            (made, was)
         };
         busy.iter().for_each(|(s, rev)| self.enqueue(to, s, *rev, Wish::Changed, Duration::ZERO));
         self.changes.bump();
-        self.save(to, made.1)?;
-        self.save(from, made.0)?;
-        files.iter().filter(|f| *f != Path::new(CALIBRATION) && !f.starts_with("pages")).for_each(|f| drop(fs::remove_file(src.join(f))));
+        // If one of them cannot be saved now, the files go when it is.
+        if self.save(to, made.1).is_ok() & self.save(from, made.0).is_ok() {
+            files.iter().filter(|f| *f != Path::new(CALIBRATION) && !f.starts_with("pages")).map(|f| src.join(f)).filter(|f| f.exists()).for_each(|f| drop(delete(&f)));
+        }
         self.tidy(from, &shots.iter().map(String::as_str).collect::<Vec<_>>()); // also what was read since
         self.reader.later(self, leaves(&self.snapshot(to)?).filter(|p| shots.contains(&p.shot)));
-        Ok(Some((shots, seen.iter().map(|s| s.pages.len().max(1)).sum())))
+        Ok(Some(Moved { to: to.into(), shots, pages: seen.iter().map(|s| s.pages.len().max(1)).sum(), order: was }))
     }
 
     /// Takes a book off the list, or with `bare` only one that nobody would miss. Its folder goes to
@@ -867,6 +1085,7 @@ impl Library {
         if bare && !o.book.bare() {
             return Err(Fail::bad(msg::NOT_EMPTY));
         }
+        sys::fill()?;
         fs::write(self.dir(book).join(BIN), b"")?;
         lock(&self.bin).extend(books.remove(book));
         drop(books);
@@ -884,7 +1103,7 @@ impl Library {
         let o = {
             let mut bin = lock(&self.bin);
             let i = bin.iter().position(|o| o.book.id == book).ok_or_else(Fail::not_found)?;
-            fs::remove_file(self.dir(book).join(BIN))?;
+            delete(&self.dir(book).join(BIN))?;
             bin.remove(i)
         };
         self.resume(o);
@@ -904,7 +1123,7 @@ impl Library {
             let d = self.dir(&o.book.id);
             // One that never had a photo is nothing that anybody would look for in the trash.
             let bare = ["raw", "removed"].iter().all(|s| fs::read_dir(d.join(s)).is_ok_and(|mut d| d.next().is_none()));
-            if fs::remove_file(d.join(BIN)).is_ok() {
+            if delete(&d.join(BIN)).is_ok() {
                 if let Err(e) = if bare { fs::remove_dir_all(&d).map_err(|e| e.to_string()) } else { put(&d) } {
                     eprintln!("flatspread: {}: {e}", d.display());
                 }
@@ -914,8 +1133,7 @@ impl Library {
 
     /// Puts the captures in the order of `ids`. Those it does not name are newer, and come last.
     pub fn arrange(&self, book: &str, ids: &[String]) -> Res<()> {
-        let place: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
-        self.edit(book, |o| Ok(o.book.shots.sort_by_key(|s| place.get(s.id.as_str()).copied().unwrap_or(usize::MAX))))
+        self.edit(book, |o| Ok(o.book.arrange(ids)))
     }
 
     /// Changes the whole book (shot == "") or one capture, and rebuilds what changed.
@@ -995,7 +1213,15 @@ impl Library {
     fn work(&self) {
         let mut q = lock(&self.jobs);
         while !q.closed {
-            if let Some(j) = q.next() {
+            if q.again.take_if(|t| *t <= Instant::now()).is_some() {
+                drop(q);
+                self.catch_up();
+                q = lock(&self.jobs);
+                continue;
+            }
+            // The same time below, or what gets due in between would wait for ever.
+            let now = Instant::now();
+            if let Some(j) = q.next(now) {
                 drop(q);
                 let done = self.run(&j);
                 q = lock(&self.jobs);
@@ -1006,7 +1232,6 @@ impl Library {
                 self.wake.notify_all(); // what had to wait for this one
                 continue;
             }
-            let now = Instant::now();
             if q.now.is_empty() && q.idle.is_some_and(|t| t <= now) {
                 q.idle = None;
                 drop(q);
@@ -1015,9 +1240,7 @@ impl Library {
                 q = lock(&self.jobs);
                 continue;
             }
-            // What is due but not free waits for the one in work.
-            let next = q.list.iter().map(|j| j.from).chain(q.idle).filter(|&t| t > now).min();
-            q = match next {
+            q = match q.look(now) {
                 Some(t) => self.wake.wait_timeout(q, t - now).unwrap_or_else(|e| e.into_inner()).0,
                 None => self.wake.wait(q).unwrap_or_else(|e| e.into_inner()),
             };
@@ -1030,14 +1253,41 @@ impl Library {
             let s = &o.book.shots[o.book.find(&j.shot)?];
             (s.rev == j.rev && s.status == Status::Queued).then(|| s.over.as_ref().unwrap_or(&o.book.options).clone())
         });
-        let Some(mut o) = options else { return false }; // removed or superseded while waiting
+        let Some(mut o) = options else {
+            // Removed or superseded while waiting. There may be nothing left that needs room.
+            let mut q = lock(&self.jobs);
+            if !q.list.iter().any(|n| n.book == j.book) && q.stuck.remove(&j.book).is_some() {
+                self.changes.bump();
+            }
+            return false;
+        };
+        if let Err(why) = self.ready(j) {
+            self.put_off(j, why);
+            return false;
+        }
         o.normalize();
         self.crashes(&j.book, &j.shot, 1);
         let r = catch_unwind(AssertUnwindSafe(|| self.process(j, &o))).unwrap_or_else(|e| {
             let why = e.downcast_ref::<String>().map(|s| s.as_str()).or(e.downcast_ref::<&str>().copied()).unwrap_or("unknown");
-            Err(format!("processing failed: {why}"))
+            Err(Why::Photo(format!("processing failed: {why}")))
         });
         self.crashes(&j.book, &j.shot, -1);
+        let sweep = || {
+            for e in fs::read_dir(self.dir(&j.book).join("pages")).into_iter().flatten().flatten() {
+                if e.file_name().to_string_lossy().starts_with(&format!("{}_r{}_", j.shot, j.rev)) {
+                    let _ = delete(&e.path());
+                }
+            }
+        };
+        let r = match r {
+            Ok(r) => Ok(r),
+            Err(Why::Photo(e)) => Err(e),
+            Err(Why::Disk(e)) => {
+                sweep();
+                self.put_off(j, e);
+                return true;
+            }
+        };
         let blurred = r.as_ref().is_ok_and(|(p, ..)| p.iter().any(|p| p.blurred));
         let current = self.edit(&j.book, |b| {
             let Some(s) = b.book.shot(&j.shot).filter(|s| s.rev == j.rev) else { return Ok(false) };
@@ -1069,21 +1319,49 @@ impl Library {
                     self.reader.later(self, leaves(&b).filter(|p| p.shot == j.shot));
                 }
             }
-            Ok(false) => {
-                // Failed or superseded meanwhile: these pages will never be shown.
-                for e in fs::read_dir(self.dir(&j.book).join("pages")).into_iter().flatten().flatten() {
-                    if e.file_name().to_string_lossy().starts_with(&format!("{}_r{}_", j.shot, j.rev)) {
-                        let _ = fs::remove_file(e.path());
-                    }
-                }
+            // Failed or superseded meanwhile: these pages will never be shown.
+            Ok(false) => sweep(),
+            // The book was thrown away. If it is brought back, they are made again.
+            Err(e) if e.code == 404 => {
+                sweep();
+                return true;
             }
-            Err(_) => {}
+            // Another program is at the book.
+            Err(e) => {
+                sweep();
+                self.put_off(j, e.msg);
+                return true;
+            }
+        }
+        if lock(&self.jobs).stuck.remove(&j.book).is_some() {
+            self.wake.notify_all();
+            self.changes.bump();
         }
         let f = lock(&self.done).clone();
         if let Some(f) = f {
             f(&j.book, &j.shot, blurred);
         }
         true
+    }
+
+    /// Whether the pages of a capture can be entered into its book, and if there was no room for
+    /// others before, whether there is now.
+    fn ready(&self, j: &Job) -> Result<(), String> {
+        lock(&self.books).get(&j.book).map_or(Ok(()), |o| self.same(o)).map_err(|e| e.msg)?;
+        if lock(&self.jobs).stuck.contains_key(&j.book) {
+            let p = self.dir(&j.book).join("pages").join("room");
+            write_atomic(&p, &vec![1; 8 << 20]).and_then(|_| delete(&p)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Tries a capture again later, and until then no other one of that book.
+    fn put_off(&self, j: &Job, why: String) {
+        let mut q = lock(&self.jobs);
+        q.stuck.insert(j.book.clone(), (Instant::now() + AGAIN, why));
+        q.list.push_back(j.clone());
+        drop(q);
+        self.changes.bump();
     }
 
     /// Works out the pages of one capture. Also says how many milliseconds that took.
@@ -1114,8 +1392,8 @@ impl Library {
         Ok((pages, t.total.as_millis() as i64))
     }
 
-    fn process(&self, j: &Job, o: &Options) -> Result<(Vec<PageInfo>, i64, Option<f64>), String> {
-        let (pages, ms) = self.make(j, o)?;
+    fn process(&self, j: &Job, o: &Options) -> Result<(Vec<PageInfo>, i64, Option<f64>), Why> {
+        let (pages, ms) = self.make(j, o).map_err(Why::Photo)?;
         let dpi = pages.iter().find_map(|p| p.dpi);
         for r in par::map(pages.len(), |i| self.store(j, i, &pages[i])) {
             r?;
@@ -1162,8 +1440,8 @@ impl Library {
     }
 
     /// Writes one finished page and its thumbnail.
-    fn store(&self, j: &Job, i: usize, p: &Page) -> Result<(), String> {
-        let put = |ext: &str, b: &[u8]| write_atomic(&self.page_path(&j.book, &j.shot, j.rev, i, ext), b).map_err(|e| e.to_string());
+    fn store(&self, j: &Job, i: usize, p: &Page) -> Result<(), Why> {
+        let put = |ext: &str, b: &[u8]| write_atomic(&self.page_path(&j.book, &j.shot, j.rev, i, ext), b).map_err(|e| Why::Disk(e.to_string()));
         put(".jpg", &p.jpeg)?;
         if let Some(b) = &p.bits {
             put(".bits", b)?;
@@ -1172,13 +1450,15 @@ impl Library {
             put(".shape", &s.save(ENGINE as u32))?;
         }
         put(".map", &map_text(p))?;
-        let (pix, w, h) = jpeg::decode(&p.jpeg, 4)?;
-        put(".thumb.jpg", &jpeg::encode(&pix, w, h, 3, 75)?)
+        let (pix, w, h) = jpeg::decode(&p.jpeg, 4).map_err(Why::Photo)?;
+        put(".thumb.jpg", &jpeg::encode(&pix, w, h, 3, 75).map_err(Why::Photo)?)
     }
 
     /// Where the numbers printed on the pages of a book do not go on as they should: the page, its
     /// number and the last one before. Counts only pages whose text was read by now.
-    pub fn gaps(&self, b: &Book) -> Vec<(String, usize, numbers::Gap)> {
+    /// Also returns how many are still to be read.
+    pub fn gaps(&self, b: &Book) -> (Vec<(String, usize, numbers::Gap)>, usize) {
+        let queue = self.reader.queue(&b.id);
         let mut seen = lock(&self.printed);
         if seen.len() > 1 << 14 {
             seen.clear(); // pages of long ago
@@ -1187,7 +1467,7 @@ impl Library {
         for s in &b.shots {
             if s.status != Status::Done {
                 names.extend([(&s.id, 0), (&s.id, 1)]); // nobody knows yet how many there are
-                pages.extend([(true, Vec::new()), (true, Vec::new())]);
+                pages.extend([(true, None), (true, None)]);
                 continue;
             }
             for (page, p) in s.pages.iter().enumerate() {
@@ -1198,10 +1478,11 @@ impl Library {
                     }
                 }
                 names.push((&s.id, page));
-                pages.push((p.hidden, seen.get(&leaf).cloned().unwrap_or_default()));
+                let known = seen.get(&leaf).cloned();
+                pages.push((p.hidden, if known.is_none() && queue.contains(&leaf) { None } else { Some(known.unwrap_or_default()) }));
             }
         }
-        numbers::gaps(&pages).into_iter().map(|g| (names[g.at].0.clone(), names[g.at].1, g)).collect()
+        (numbers::gaps(&pages).into_iter().map(|g| (names[g.at].0.clone(), names[g.at].1, g)).collect(), queue.len())
     }
 
     /// Ends the export in work, which leaves nothing behind.
@@ -1480,7 +1761,7 @@ mod tests {
         let mut j = Jobs { list: [job("old", Wish::Old, 0), job("bad", Wish::Alone, 0), job("set", Wish::Changed, 0), job("new", Wish::New, 0), job("new", Wish::New, 0), job("late", Wish::New, 60)].into(), ..Jobs::default() };
         let mut next = |done: &str| {
             j.now.retain(|n| n.shot != done);
-            j.next().map(|n| n.shot)
+            j.next(Instant::now()).map(|n| n.shot)
         };
         assert_eq!(next("").as_deref(), Some("new"));
         assert_eq!(next("").as_deref(), Some("set"));
@@ -1489,10 +1770,28 @@ mod tests {
         assert_eq!(next("old"), None, "`bad` has to wait for all others");
         assert_eq!(next("new").as_deref(), Some("bad"));
         j.list.push_back(job("more", Wish::New, 0));
-        assert!(j.next().is_none(), "nothing else beside `bad`");
+        assert!(j.next(Instant::now()).is_none(), "nothing else beside `bad`");
         j.now.clear();
-        assert_eq!(j.next().map(|n| n.shot).as_deref(), Some("more"));
-        assert!(j.next().is_none() && j.list.len() == 1, "`late` is not due");
+        assert_eq!(j.next(Instant::now()).map(|n| n.shot).as_deref(), Some("more"));
+        assert!(j.next(Instant::now()).is_none() && j.list.len() == 1, "`late` is not due");
+    }
+
+    /// Whatever there is to do: somebody does it, is at something else first, or knows when to look
+    /// again. So nothing is left lying, also if it gets due at the very moment of the look.
+    #[test]
+    fn no_work_is_left_lying() {
+        let now = Instant::now() + Duration::from_secs(9);
+        let times = [now - Duration::from_secs(1), now, now + Duration::from_nanos(1), now + Duration::from_secs(1)];
+        for all in 0..4usize.pow(4) {
+            let time = |i: u32| times[all / 4usize.pow(i) % 4];
+            for (kind, busy) in [Wish::New, Wish::Alone].into_iter().flat_map(|w| [None, Some("a"), Some("other")].map(|b| (w, b))) {
+                let job = |shot: &str, wish, from| Job { book: shot.into(), shot: shot.into(), rev: 0, wish, from };
+                let mut j = Jobs { list: [job("a", kind, time(0)), job("b", Wish::Old, time(1))].into(), ..Jobs::default() };
+                j.now.extend(busy.map(|b| job(b, Wish::Old, now)));
+                j.stuck.extend([("a".into(), (time(2), String::new())), ("b".into(), (time(3), String::new()))]);
+                assert!(j.next(now).is_some() || !j.now.is_empty() || j.look(now).is_some(), "{all} {busy:?}");
+            }
+        }
     }
 
     #[test]

@@ -105,7 +105,7 @@ pub fn finger_mask(m: &Img, side: Side, hand: &[bool]) -> Option<(Vec<bool>, boo
         }
     }
     let ink = ink_map(m);
-    let covered = hides_text(&ink, &mask, w, h);
+    let mut covered = hides_text(&ink, &mask, w, h);
     // Clear the soft shadow around the finger too, but leave any lettering there alone.
     let core = dilate(&mask, w, h, 3, true);
     // Close gaps in it: its shaded underside is too dark to count as skin.
@@ -113,15 +113,30 @@ pub fn finger_mask(m: &Img, side: Side, hand: &[bool]) -> Option<(Vec<bool>, boo
     let shut = dilate(&dilate(&core, w, h, r, true), w, h, r, false);
     let core: Vec<bool> = core.iter().zip(&shut).map(|(&a, &b)| a || b).collect();
     let ring = dilate(&mask, w, h, (w / 70).max(4), true);
+    let hidden: Vec<bool> = (0..w * h).map(|i| ink[i] > 0.3 && core[i] && !mask[i]).collect();
     let mut letters: Vec<bool> = (0..w * h).map(|i| ink[i] > 0.3 && !core[i]).collect();
     // The shade around a finger may stand out like print. Beside a finger away from the text
     // it can be nothing else; elsewhere it is grey and never as black as print.
     let close = dilate(&core, w, h, 4, true);
+    let clear: Vec<bool> = letters.iter().zip(&close).map(|(&l, &c)| l && !c).collect();
+    // A letter at its tip stands in a line with others. The page then says so: more may be below.
+    let in_line = |c: &[usize]| {
+        let (mut x0, mut x1, mut y0, mut y1) = (w, 0, h, 0);
+        for &p in c {
+            (x0, x1, y0, y1) = (x0.min(p % w), x1.max(p % w), y0.min(p / w), y1.max(p / w));
+        }
+        let (a, b) = (x0.saturating_sub(w / 60), (x1 + w / 60).min(w - 1));
+        c.len() > 2 && y1 - y0 < w / 28 && x1 - x0 < w / 28 && (y0..=y1).map(|y| clear[y * w + a..=y * w + b].iter().filter(|&&l| l).count()).sum::<usize>() > 3
+    };
+    // One so close to it that it goes with it is told of, too.
+    covered |= components(&hidden, w, h).iter().any(|c| in_line(c));
     for c in components(&letters, w, h) {
         let dark = c.iter().map(|&p| luma(&m.pix[p * 3..])).fold(255.0, f64::min);
         let hue: usize = c.iter().map(|&p| m.pix[p * 3].abs_diff(m.pix[p * 3 + 2]) as usize).sum();
         let clings = c.iter().filter(|&&p| close[p]).count() * 10 >= c.len() * 7;
-        if clings && (!covered || dark > 45.0) || dark > 90.0 && hue < 40 * c.len() {
+        if clings && in_line(&c) {
+            covered = true;
+        } else if clings && (!covered || dark > 45.0) || dark > 90.0 && hue < 40 * c.len() {
             c.iter().for_each(|&p| letters[p] = false);
         }
     }

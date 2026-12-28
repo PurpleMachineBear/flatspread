@@ -117,15 +117,20 @@ back after a restart as well. Pages can always be made again from `raw`; when th
 each on all cores. A photo that brings the app down twice is left out the third time.
 
 Files are written under another name first and then put in place, photos before the entry in
-`book.json`, so that a crash leaves either the old state or the new one. Removed books go to the
+`book.json`, so that a crash leaves either the old state or the new one. `book.json` alone says
+where each photo belongs. Files are put there after it was saved; whatever was interrupted, or what a
+disk refused, is sorted out at the next start, or once there is room (`Library::sort_out`). What the
+disk refuses stays in memory, is said in the window, and is tried again. Removed books go to the
 system's trash when the app ends; until then the removal can be undone. Exports run on their own and
 do not wait for the text recognition of other books. A file gets the pages as they were when its
 export began: whatever is made again or removed meanwhile stays on disk until it is done.
 
 Which pages are left out of exports, or are fine as they are, is noted by the half of the photo they
 lie in, so that it holds when the order changes, the photo is turned, or has one page for a while.
-What was removed goes back between its neighbours, whatever order that happens in
-(`Book::put_back`). When pages move to another book, both books change in one step.
+There is one order of all photos of a book, and those that were removed keep their place in it
+(`Book::rearrange`). So they come back to the right place whatever happened to the pages around
+them, and an undo only has to bring back that order. When pages move to another book, both books
+change in one step.
 [Verification](verification.md) says which of this is checked for every order of events.
 
 ## Undo

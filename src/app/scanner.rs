@@ -1,6 +1,7 @@
 //! Owns the scanner connection, the live preview and automatic capture on page turns.
 
-use super::library::{Library, Place};
+use super::book::Place;
+use super::library::Library;
 use super::turn::TurnDetector;
 use super::{msg, Changes, Fail};
 use crate::device::{Event, Source, MAX_LIGHT};
@@ -50,6 +51,7 @@ pub struct State {
     calib: Option<Vec<u8>>,
     last: (String, String),     // book and shot of the newest photo, for its laser image
     pub unsaved: VecDeque<Unsaved>, // photos that found no room on the disk, the oldest first
+    pub dropped: usize, // and those that found none in memory either, since the last one that was kept
     by_hand: Option<Arc<Vec<u8>>>, // the view when a photo was asked for by hand
     pub retry: Option<String>, // a blurred automatic capture to take again
     pub retries: u32,
@@ -82,12 +84,13 @@ pub struct Pending {
 }
 
 /// A photo that is in memory only.
+#[derive(Clone)]
 pub struct Unsaved {
     book: String,
     replace: String,
     before: String,
     auto: bool,
-    photo: Vec<u8>,
+    photo: Arc<Vec<u8>>,
     laser: Option<Vec<u8>>,
     calib: Option<Vec<u8>>,
 }
@@ -227,12 +230,15 @@ impl Scanner {
                     // With a calibration, this scanner sends a laser image after every photo.
                     let wait = if s.calib.is_some() { LASER_WAIT } else { Duration::ZERO };
                     (s.last, s.landing) = (Default::default(), Some(p.book.clone()));
-                    (Unsaved { book: p.book, replace: p.replace, before: p.before, auto: p.auto, photo, laser: None, calib: None }, wait)
+                    (Unsaved { book: p.book, replace: p.replace, before: p.before, auto: p.auto, photo: Arc::new(photo), laser: None, calib: None }, wait)
                 };
                 // Those before it have to go first.
                 let r = if lock(&self.state).unsaved.is_empty() { self.save(&new, wait) } else { Err(msg::UNSAVED.into()) };
                 match r {
-                    Ok(at) => lock(&self.state).last = at,
+                    Ok(at) => {
+                        let mut s = lock(&self.state);
+                        (s.last, s.dropped) = (at, 0);
+                    }
                     Err(e) => self.set_aside(new, e),
                 }
                 lock(&self.state).landing = None;
@@ -274,9 +280,11 @@ impl Scanner {
         let place = if !u.replace.is_empty() { Place::Of(&u.replace) } else if !u.before.is_empty() { Place::Before(&u.before) } else { Place::End };
         let new = self.lib.add(&book, &u.photo, place, true, wait).map_err(|e| e.msg)?;
         if let Err(e) = new.saved {
-            // It is on disk, and the next start would enter it. Until then nobody would see more.
             lock(&self.state).auto = false;
-            self.fail(e.msg);
+            // It is on disk, and the next start would enter it. Until then nobody would see more.
+            if e.code == 409 {
+                self.fail(e.msg);
+            }
         }
         let mut s = lock(&self.state);
         s.count += 1;
@@ -296,8 +304,11 @@ impl Scanner {
             s.error = why;
             if s.unsaved.len() < MOST_UNSAVED {
                 s.unsaved.push_back(u);
+                s.unsaved.len() == 1
+            } else {
+                s.dropped += 1; // `shoot` asks for no more, but there is a button at the scanner
+                false
             }
-            s.unsaved.len() == 1
         };
         self.changes.bump();
         if first {
@@ -312,31 +323,41 @@ impl Scanner {
     fn save_again(&self) -> bool {
         let _one = lock(&self.saving);
         loop {
-            // A laser image may still come for the last one.
-            let next = {
-                let mut s = lock(&self.state);
-                let Some(u) = s.unsaved.pop_front() else {
-                    return true;
-                };
-                s.error.clear();
-                u
-            };
-            let r = self.save(&next, Duration::ZERO);
-            match r {
+            // It waits in its place until it is saved, so that one that comes meanwhile goes behind it.
+            let Some(next) = lock(&self.state).unsaved.front().cloned() else { return true };
+            match self.save(&next, Duration::ZERO) {
                 Ok((book, shot)) => {
-                    if let Some(l) = &next.laser {
-                        let _ = self.lib.add_laser(&book, &shot, l, next.calib.as_deref());
+                    let laser = {
+                        let mut s = lock(&self.state);
+                        s.error.clear();
+                        let u = s.unsaved.pop_front();
+                        // A laser image may still come for the last one.
+                        if s.unsaved.is_empty() {
+                            s.last = (book.clone(), shot.clone());
+                        }
+                        u.and_then(|u| Some((u.laser?, u.calib)))
+                    };
+                    if let Some((l, calib)) = laser {
+                        let _ = self.lib.add_laser(&book, &shot, &l, calib.as_deref());
                     }
                 }
                 Err(why) => {
                     let mut s = lock(&self.state);
                     s.error = why;
-                    s.unsaved.push_front(next);
                     return s.quitting;
                 }
             }
             self.changes.bump();
         }
+    }
+
+    /// How many photos are in memory only, after another try.
+    pub fn waiting(&self) -> usize {
+        if lock(&self.state).unsaved.is_empty() {
+            return 0;
+        }
+        self.save_again();
+        lock(&self.state).unsaved.len()
     }
 
     /// Lets go of a book that was thrown away.
@@ -405,6 +426,9 @@ impl Scanner {
             let mut s = lock(&self.state);
             if s.src.is_some() && s.pending.as_ref().is_some_and(|p| p.asked.elapsed() < PRESS) {
                 return Ok(());
+            }
+            if s.unsaved.len() >= MOST_UNSAVED {
+                return Err(msg::NO_ROOM.into());
             }
             if s.book != book {
                 s.before.clear();
