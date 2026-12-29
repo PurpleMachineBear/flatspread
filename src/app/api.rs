@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 const PAGE: &str = include_str!("../../ui/index.html");
+const ICON: &[u8] = include_bytes!("../../icon/icon.png");
 const FILES: [(&str, &str, &str); 3] = [
     ("app.css", "text/css; charset=utf-8", include_str!("../../ui/app.css")),
     ("lang.js", "text/javascript; charset=utf-8", include_str!("../../ui/lang.js")),
@@ -75,6 +76,11 @@ impl App {
 
     pub fn url(&self) -> String {
         format!("http://{}/?t={}", self.host, self.token)
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn root(&self) -> &Path {
+        &self.lib.root
     }
 
     fn door(&self) -> PathBuf {
@@ -400,6 +406,7 @@ impl App {
                 let head = format!("<html lang=\"{}\"{}>", lang::now(), self.settings.attributes());
                 Response::new(200, "text/html; charset=utf-8", PAGE.replacen("<html lang=\"en\">", &head, 1)).with("Cache-Control", "no-cache")
             }
+            ["favicon.png"] => Response::new(200, "image/png", ICON).with("Cache-Control", "private, max-age=86400"),
             ["favicon.ico"] => Response { code: 204, headers: Vec::new(), body: Body::Bytes(Vec::new()) },
             [name] => FILES.iter().find(|f| f.0 == name).map(|f| Response::new(200, f.1, f.2).with("Cache-Control", "no-cache")).unwrap_or_else(missing),
             _ => missing(),

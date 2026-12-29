@@ -156,8 +156,9 @@ tools/models.sh   # text recognition, optional; see below
 sudo cp linux/70-czur.rules /etc/udev/rules.d/   # access to the scanner without root
 ```
 
-Plug the scanner in again afterwards and start `build/flatspread`. It opens in a Chromium window if
-there is one, else in your browser. Closing that window does not end it; Ctrl-C in the terminal does.
+Plug the scanner in again afterwards and start `build/flatspread`. With a Chromium browser it opens
+in its own app window and ends when you close it; otherwise it opens in your browser and Ctrl-C in
+the terminal ends it.
 
 To export into a folder of your choice it needs `zenity` or `kdialog`; Ubuntu's desktop comes with the
 first.

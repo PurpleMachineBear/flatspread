@@ -45,6 +45,7 @@ fn main() {
         if let Some(a) = APP.get() {
             a.quit();
         }
+        os::quit();
         std::process::exit(0);
     });
     let fail = |m: &str, window: bool| -> ! {
