@@ -1394,7 +1394,7 @@ $('exName').oninput = () => { $('exName').dataset.own = $('exName').value.trim()
 let entered = false; $('exName').onfocus = () => { entered = true; }; $('exName').onclick = () => { if (entered && !$('exName').dataset.own) $('exName').select(); entered = false; }; // whoever types now wants another name
 for (const i of all('[name=file]')) i.onchange = nameIt;
 const short = p => p.replace(/^\/(Users|home)\/[^/]+/, '~');
-$('exChoose').onclick = act(async () => { $('exChoose').disabled = true; try { await api('exports/choose', {}); await refresh(); $('exWrong').hidden = true; } finally { $('exChoose').disabled = false; } });
+$('exChoose').onclick = act(async () => { $('exChoose').disabled = true; $('exAsk').hidden = false; tell($('exAsk').textContent); try { await api('exports/choose', {}); await refresh(); $('exWrong').hidden = true; } finally { $('exChoose').disabled = false; $('exAsk').hidden = true; } });
 // What there is to choose from goes along with the book, which may change while one chooses.
 function exportWhat() {
   const n = wantedPages().length, less = xs => { const n = xs.filter(x => x.p?.hidden).length; return n ? t(' ({n} more left out of the export)', { n }) : ''; }, [whole, few] = $('exWhich').querySelectorAll('input');

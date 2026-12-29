@@ -72,7 +72,7 @@ fn start_reading(dir: Dir, open: Opener, reading: Option<reader::Setup>) -> Clie
 /// Somebody who wants another folder at first, and later changes their mind.
 fn elsewhere(from: &std::path::Path) -> Option<PathBuf> {
     let to = from.with_file_name("mine");
-    (from.ends_with("exports") && fs::create_dir_all(&to).is_ok()).then_some(to)
+    (from.is_dir() && from.ends_with("exports") && fs::create_dir_all(&to).is_ok()).then_some(to)
 }
 /// Like the real trash, takes the folder away and keeps it.
 fn trash(p: &std::path::Path) -> Result<(), String> {
@@ -1595,6 +1595,9 @@ fn exports_go_into_the_folder_that_was_chosen() {
     fs::rename(c.dir.0.join("mine"), c.dir.0.join("away")).unwrap();
     assert_eq!(d.post(&format!("books/{id}/export"), b"{}").str("error"), msg::NO_FOLDER);
     assert!(!c.dir.0.join("mine").exists());
+    // Then another one can be chosen, beginning in our own.
+    assert_eq!(d.post("exports/choose", b"{}").code, 200);
+    assert_eq!(d.get("/api/state").json().get("exports").and_then(|e| e.get("dir")).and_then(Json::as_str), d.dir.0.join("mine").to_str());
 }
 
 /// A copy of the whole library

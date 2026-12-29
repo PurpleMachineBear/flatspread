@@ -15,6 +15,18 @@ pub struct Settings {
 
 const EXPORTS: &str = "exports";
 
+/// Where the panel for another folder begins: always in one that is there, as some panels only
+/// complain about others. Our own is made for that, but one that was chosen and is away is not.
+pub fn beginning<'a>(chosen: Option<&'a Path>, own: &'a Path, library: &'a Path, there: &dyn Fn(&Path) -> bool, make: &mut dyn FnMut(&Path)) -> &'a Path {
+    if let Some(c) = chosen.filter(|c| there(c)) {
+        return c;
+    }
+    if !there(own) {
+        make(own);
+    }
+    if there(own) { own } else { library }
+}
+
 /// These values also go into the page as they are, so they must hold nothing that HTML reads.
 fn fits(k: &str, v: &str) -> bool {
     match k {

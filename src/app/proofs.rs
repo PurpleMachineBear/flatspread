@@ -7,6 +7,7 @@
 use super::aim::{Aim, Pending};
 use super::book::{accept, decide, dress, lying, needless, Book, Looks, Made, PageInfo, Place, Shot, Status, FLAWS};
 use super::library::Library;
+use super::settings::beginning;
 use super::steps::{Steps, Word};
 use super::Fail;
 use crate::core::{pipeline::ColorMode, Options};
@@ -1252,6 +1253,37 @@ fn what_another_program_writes_stays() {
     });
     println!("{n} times");
     assert!(n > 100, "only {n}");
+}
+
+/// The panel for the folder of exports always begins in one that is there: in the chosen one if it
+/// can. Only our own is ever made for that.
+#[test]
+fn the_panel_for_exports_begins_where_something_is() {
+    let [mine, own, library] = ["/disk/mine", "/library/exports", "/library"].map(Path::new);
+    type Begin<'a> = dyn Fn(Option<&'a Path>, &dyn Fn(&Path) -> bool, &mut dyn FnMut(&Path)) -> &'a Path + 'a;
+    let wrong = |begin: &Begin| {
+        let mut wrong = 0;
+        for case in 0..16 {
+            let [chosen, away, made, full] = [1, 2, 4, 8].map(|b| case & b != 0);
+            let there = std::cell::RefCell::new(BTreeSet::from([library]));
+            there.borrow_mut().extend([(!away).then_some(mine), made.then_some(own)].into_iter().flatten());
+            let mut anew = vec![];
+            let from = begin(chosen.then_some(mine), &|p| there.borrow().contains(p), &mut |p| {
+                anew.push(p.to_path_buf());
+                if !full && p == own {
+                    there.borrow_mut().insert(own);
+                }
+            });
+            let right = there.borrow().contains(from) && anew.iter().all(|p| p == own) && (from == mine) == (chosen && !away) && (from != library || full);
+            wrong += !right as usize;
+        }
+        wrong
+    };
+    assert_eq!(wrong(&|c, there, make| beginning(c, own, library, there, make)), 0);
+    // The check notices what each precaution is for.
+    assert!(wrong(&|c, _, _| c.unwrap_or(own)) > 0, "it goes where nothing is");
+    assert!(wrong(&|c, there, make| beginning(c, own, library, &|p| p == mine || there(p), make)) > 0, "a disk that is away counts as there");
+    assert!(wrong(&|c, there, _| beginning(c, own, library, there, &mut |_| ())) > 0, "our own is not made");
 }
 
 /// What is put into somebody's folder harms nothing there: neither what was there before nor what

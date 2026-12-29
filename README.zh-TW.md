@@ -120,6 +120,8 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # 不用 root 就能使用掃�
 
 完成後重新插上掃描器，執行 `build/flatspread`。有 Chromium 時會開成獨立視窗，否則使用預設瀏覽器。關掉視窗不會結束程式，要在終端機按 Ctrl-C。
 
+匯出時要選其他資料夾，需要 `zenity` 或 `kdialog`；Ubuntu 桌面版已內建前者。
+
 文字辨識另外需要 [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)。如果您的發行版沒有提供，請下載並解壓縮，再指定程式庫的位置：`FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread`
 
 ## 使用

@@ -5,7 +5,7 @@ use super::http::{self, Body, Handler, Request, Response};
 use super::library::{is_id, Library, Wanted};
 use super::reader::Setup;
 use super::scanner::{Link, Opener, Scanner};
-use super::settings::Settings;
+use super::settings::{beginning, Settings};
 use super::steps::Word;
 use super::{msg, Changes, Fail};
 use crate::jpeg;
@@ -249,7 +249,9 @@ impl App {
             }
             ("POST", ["exports", "choose"]) => {
                 let ask = self.desk.folder.ok_or_else(Fail::not_found)?;
-                if let Some(dir) = ask(&self.exports()).filter(|d| d.is_absolute() && d.is_dir()) {
+                let (chosen, own) = (self.settings.exports(), self.lib.root.join("exports"));
+                let from = beginning(chosen.as_deref(), &own, &self.lib.root, &|p| p.is_dir(), &mut |p| drop(std::fs::create_dir_all(p)));
+                if let Some(dir) = ask(from).filter(|d| d.is_absolute() && d.is_dir()) {
                     self.settings.set_exports(&dir)?;
                     self.changes.bump();
                 }

@@ -159,6 +159,9 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # access to the scanner without
 Plug the scanner in again afterwards and start `build/flatspread`. It opens in a Chromium window if
 there is one, else in your browser. Closing that window does not end it; Ctrl-C in the terminal does.
 
+To export into a folder of your choice it needs `zenity` or `kdialog`; Ubuntu's desktop comes with the
+first.
+
 Text recognition also needs [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases). Unless
 your distribution has it, unpack a release and name its library:
 `FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread`
