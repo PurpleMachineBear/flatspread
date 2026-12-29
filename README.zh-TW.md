@@ -122,7 +122,7 @@ sudo cp linux/70-czur.rules /etc/udev/rules.d/   # 不用 root 就能使用掃�
 
 匯出時要選其他資料夾，需要 `zenity` 或 `kdialog`；Ubuntu 桌面版已內建前者。
 
-文字辨識另外需要 [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)。如果您的發行版沒有提供，請下載並解壓縮，再指定程式庫的位置：`FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread`
+文字辨識另外需要 [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases)，或在 Intel 顯示晶片上使用 [OpenVINO](https://docs.openvino.ai)。如果發行版沒有提供或檔名不同，請指定程式庫的位置：`FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread` 或 `FLATSPREAD_OPENVINO=/path/to/libopenvino_c.so build/flatspread`
 
 ## 使用
 

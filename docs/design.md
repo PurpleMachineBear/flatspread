@@ -8,7 +8,7 @@ is compiled in.
 | `core` | from a photo to clean pages; knows nothing of files or devices |
 | `px`, `par`, `buf` | inner loops (NEON on arm64, plain code elsewhere), thread pool, reuse of large buffers |
 | `jpeg`, `fax`, `pdf`, `text` | JPEG through libjpeg-turbo, CCITT G4, PDF with a layer of invisible text |
-| `ocr` | text recognition, in a child process that ends when there is nothing to read; Core ML on macOS, ONNX Runtime elsewhere |
+| `ocr` | text recognition, in a child process that ends when there is nothing to read; Core ML on macOS, OpenVINO or ONNX Runtime elsewhere |
 | `device` | USB through libusb, the scanner's protocol, and the helper for macOS |
 | `app` | books on disk, scanner state, and the HTTP interface on the loopback address |
 | `os`, `window.m`, `sys`, `lang` | what differs between systems |
