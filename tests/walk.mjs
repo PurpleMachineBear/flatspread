@@ -51,7 +51,10 @@ const frame = async () => {
   await mouse('Pressed', a); for (const f of [.5, 1]) await mouse('Moved', a.map((v, i) => v + (b[i] - v) * f), { buttons: 1 }); await mouse('Released', b);
 };
 const select = async n => { await calm(); if (n > 1 && below(3) === 0) { await frame(); if (await ev('sel.size')) return; } for (const k of new Set(await Promise.all(Array.from({ length: n }, () => ev('list.filter(x => x.p).map(x => x.s.page)').then(one))))) await click(page(k), mod); };
-const shoot = async () => { const was = await ev('S.scanner.taken'); await key(' '); await until(`S.scanner.taken > ${was} && !S.scanner.taking`); };
+// The simulated scanner has three pages. Three photos without a look between them, and the first page
+// lies there again, which automatic capture rightly takes for the one it knows. What is asked for after the photo is
+// the second picture from there on.
+const shoot = async () => { const was = await ev('S.scanner.taken'); await key(' '); await until(`S.scanner.taken > ${was} && !S.scanner.taking`); for (let i = here().hurry ? 2 : 0; i < 2; i++) await until(`seq > ${await ev('seq')}`); };
 const line = async name => { await until('!$("menu").hidden'); const b = `[...document.querySelectorAll('#menu button:enabled')].find(b => /^(${name})$/.test(b.textContent))`; if (!await ev(`!!${b}`)) { await key('Escape'); return false; } await click(`(${b})`); return true; };
 // The other button of the mouse, on a photo or on a page in the viewer, and one line of what it offers
 const other = async (q, name) => { const p = await steady(q); await click(p, { button: 'right' }); return line(name); };
@@ -68,7 +71,7 @@ const after = async () => { await until('$("mover").open'); await type(String(be
 const COLORS = ['color', 'gray', 'bw', 'photo'];
 const DO = {
   shoot: async () => { await calm(); await shoot(); },
-  auto: async () => { await calm(); const was = await ev('S.scanner.taken'); await click('.switch:has(#auto)'); await until(`S.scanner.taken > ${was + below(2)}`); await click('.switch:has(#auto)'); await until('!S.scanner.auto && !S.scanner.taking'); },
+  auto: async () => { await calm(); const was = await ev('S.scanner.taken'); await click('.switch:has(#auto)'); try { await until(`S.scanner.taken > ${was + below(2)}`, here().hurry ? 10000 : 30000); } finally { await click('.switch:has(#auto)'); await until('!S.scanner.auto && !S.scanner.taking'); } }, // or it would go on until the end
   retake: async () => { await open(); await click('#vRe'); await until('S.scanner.retake'); await shoot(); },
   cancel: async () => { await open(); await click('#vRe'); await until('S.scanner.retake'); await key('Escape'); await until('!S.scanner.retake'); },
   insert: async () => { await other(page(await some()), 'Insert pages before'); await until('S.scanner.before'); await shoot(); },
@@ -113,7 +116,7 @@ const often = ['shoot', 'shoot', 'retake', 'retake', 'insert', 'remove', 'remove
 
 async function walk(number, w) {
   w.seed = number * 7919 + 13; for (let i = 0; i < 5; i++) chance();
-  const hurry = number % 2 === 0, log = [], notes = new Map(); // how a book was after each of its steps
+  const hurry = w.hurry = number % 2 === 0, log = [], notes = new Map(); // how a book was after each of its steps
   const same = async what => { for (const [id, { last, is }] of Object.entries(await books())) { const k = id + ' ' + last, was = notes.get(k); notes.set(k, was || is); if (was && was.join('\n') !== is.join('\n')) throw Error(`${what}, step ${last} of ${id}\n  was ${was.join('\n      ')}\n  is  ${is.join('\n      ')}`); } };
   const next = way => ev(`S.book && S.steps?.${way}[0] ? [S.steps.${way}[0].n, speak(S.steps.${way}[0])] : null`);
   const back = async way => { // presses the keys or the button for it
