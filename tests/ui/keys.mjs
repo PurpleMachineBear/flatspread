@@ -1,5 +1,5 @@
 // Working without a mouse, and without seeing the screen
-import { active, assert, box, bring, click, ev, frames, goods, heard, ids, idle, item, key, keysOf, leave, listen, look, mod, order, pg, picture, press2, read, reload, scan, settled, shoot, shown, test, text, tick, toTile, total, twice, type, undo, until, view, wait, wrong } from './help.mjs';
+import { active, assert, box, bring, click, ev, frames, goods, heard, ids, idle, item, key, keysOf, leave, listen, look, mod, order, pg, picture, press2, read, reload, scan, settled, shoot, shown, test, text, tick, toTile, total, twice, type, undo, until, view, wait, wrong, still } from './help.mjs';
 
 const on = q => ev(`(byKeys(true), document.querySelector(${JSON.stringify(q)}).focus(), 1)`), rest = async () => { await frames(); await wait(40); }, hint = () => ev('!$("shot").hidden && $("shot").className === "typing"');
 test('the focus is never lost to somebody who uses the keys', scan(5), async () => {
@@ -37,7 +37,7 @@ test('Tab goes everywhere, and through a row as one reads it', scan(5), async ()
   // A panel closes where Tab leads out of it, and the focus is at its button.
   await on('#gear'); await key('Enter'); assert.equal(await shown('#prefs summary'), true); for (let i = 0; i < 12 && await shown('#prefs'); i++) await key('Tab'); assert.deepEqual([await shown('#prefs'), await active()], [false, 'gear']);
   // In a narrow window what is selected stays where it is while one goes through the buttons for it.
-  await look(820, 900); await toTile(9); await key(' '); await wait(250); const id = (await ids())[4], top = () => ev(`Math.round(cards.get('${id}').getBoundingClientRect().top)`), was = await top(); for (const b of ['pExport', 'pLook', 'pMove', 'pDel']) { await on('#' + b); await frames(); assert.equal(await top(), was, b); } await picture('narrow-keys');
+  await look(820, 900); await toTile(9); await key(' '); await wait(250); const id = (await ids())[4], top = () => ev(`Math.round(cards.get('${id}').getBoundingClientRect().top)`), was = await still(top); for (const b of ['pExport', 'pLook', 'pMove', 'pDel']) { await on('#' + b); await frames(); assert.equal(await top(), was, b); } await picture('narrow-keys');
 });
 test('a page that is fine gives the focus to nothing that would change one', read(4), async () => {
   const [a, b] = await ids(); await wrong({ [a + '/1']: { blurred: true }, [b + '/1']: { blurred: true } }); await on('#warnGo'); await key('Enter'); await until('$("viewer").open'); assert.equal(await ev('cur'), a); await ev('([...document.querySelectorAll("#vCaps .fine")].find(b => !b.hidden).focus(), 1)');

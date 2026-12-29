@@ -1,5 +1,5 @@
 // Capturing: what the live picture shows and says, and where a photo goes
-import { active, assert, auto, box, byHand, click, drag, ev, forgive, frames, heard, ids, idle, item, key, keysOf, leave, listen, look, newBook, openBook, order, pg, picture, press2, read, redo, reload, right, scan, settled, shoot, shown, stub, test, text, tick, toTile, total, twice, undo, until, view, wait, wrong } from './help.mjs';
+import { active, assert, auto, box, byHand, click, drag, ev, forgive, frames, heard, ids, idle, item, key, keysOf, leave, listen, look, newBook, openBook, order, pg, picture, press2, read, redo, reload, right, scan, settled, shoot, shown, still, stub, test, text, tick, toTile, total, twice, undo, until, view, wait, wrong } from './help.mjs';
 
 test('an empty library explains the first steps', read(0), async () => {
   assert.match(await text('#empty h2'), /first book/); assert.equal(await ev('document.querySelectorAll("#empty li").length'), 3); assert.equal(await shown('#scan'), false);
@@ -47,7 +47,7 @@ test('a retake that is cancelled leaves the list where it was, and what is selec
   // Begun at the end of the book, it goes back there, whether it is done or not.
   await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); await top(); await key('Escape'); await until('!S.scanner.retake'); await until(`visible('${await last()}')`);
   await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); const was = await ev('S.book.shots[0].id'); await key(' '); await until(`!S.scanner.retake && S.book.shots[0].id !== '${was}' && ${idle}`);
-  await top(); await click(tick(3)); await key('r'); await until('S.scanner.retake'); await wait(700); const y = await at(); await key('Escape'); await until('!S.scanner.retake'); await wait(500); assert.equal(await at(), y, 'one had gone elsewhere'); assert.deepEqual(await ev('[...sel]'), [b]); await key('Escape'); assert.equal(await ev('sel.size'), 0);
+  await top(); await click(tick(3)); await key('r'); await until('S.scanner.retake'); await wait(700); const y = await still(at); await key('Escape'); await until('!S.scanner.retake'); await wait(500); assert.equal(await at(), y, 'one had gone elsewhere'); assert.deepEqual(await ev('[...sel]'), [b]); await key('Escape'); assert.equal(await ev('sel.size'), 0);
   await shoot(); await until(`visible('${await last()}')`);
 });
 test('after a retake automatic capture waits until the book is back in place', scan(3), async () => {
