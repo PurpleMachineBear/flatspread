@@ -1233,6 +1233,7 @@ impl Library {
             let leaf = |&(s, page): &(&Shot, usize)| Leaf { book: b.id.clone(), shot: s.id.clone(), rev: s.made, page };
             self.reader.wait(self, &seen.iter().map(leaf).collect::<Vec<_>>(), &|| stop.load(SeqCst), &|left| tell(&|p| p.read = p.of - left));
             go_on()?;
+            tell(&|p| p.read = p.of);
         }
         let failed = if pick.is_some() { 0 } else { b.there().filter(|s| s.status == Status::Error).count() };
         there()?;
