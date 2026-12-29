@@ -64,7 +64,7 @@ test('the arrow keys reach the pages from wherever they mean nothing else', read
   await click('#optsBtn'); await key('ArrowDown'); assert.equal(await at(), -1); await key('Escape'); await click('#title'); await key('ArrowLeft'); assert.equal(await active(), 'title'); await key('Escape');
 });
 test('what is selected follows its photo', scan(2), async () => {
-  await ev('(shoot(), 1)'); await until('S.book.shots.at(-1).status === "queued"'); await key('a', mod); await until(`total === 6 && ${idle}`); assert.equal(await ev('sel.size'), 3);
+  await ev('(shoot(), 1)'); await until('S.book.shots.length === 3'); await key('a', mod); await until(`total === 6 && ${idle}`); assert.equal(await ev('sel.size'), 3);
   await key('r'); assert.equal(await text('#toastMsg'), 'Select only the one to retake.'); assert.equal(await ev('S.scanner.retake'), ''); await ev('(retake(S.book.shots.at(-1).page), 1)'); await until('S.scanner.retake'); const old = await ev('S.book.shots.at(-1).id'); await key(' '); await until(`S.book.shots.at(-1).id !== '${old}' && ${idle}`); assert.equal(await ev('sel.size'), 3);
 });
 test('leaving out, removing and moving can be undone, and what is undone is named and shown', read(9), async () => {

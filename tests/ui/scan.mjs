@@ -22,8 +22,8 @@ test('new pages scroll into view, and whoever reads earlier ones is left alone',
 test('automatic capture takes a page that was turned, and waits while pages are looked at', scan(2), async () => {
   // Space works the control that the keys have reached, not the shutter.
   await ev('($("shoot").focus(), 1)'); await key('Tab'); assert.equal(await active(), 'auto'); await key(' '); await until('S.scanner.auto'); await until('total > 4', 60000); await picture('auto');
-  await view(1); assert.match(await text('#vHold'), /is paused/); await until('!S.scanner.taking'); await until(idle, 120000); const n = await total(); await wait(900); assert.equal(await total(), n); await leave(); await until(`total > ${n}`, 60000);
-  await click('label.switch'); await until('!S.scanner.auto && !S.scanner.taking'); await until(idle, 120000); const m = await total(); await wait(900); assert.equal(await total(), m);
+  await view(1); assert.match(await text('#vHold'), /is paused/); await settled(120000); const n = await total(); await wait(900); assert.equal(await total(), n); await leave(); await until(`total > ${n}`, 60000);
+  await click('label.switch'); await until('!S.scanner.auto'); await settled(120000); const m = await total(); await wait(900); assert.equal(await total(), m);
 });
 test('a forgotten page is put in where it belongs, and the next one goes to the end', scan(4), async () => {
   const [a, b, c, d] = await ids(); await view(5); assert.equal(await shown('#vIns'), false); await click('#vMore'); await click(item('Insert pages before')); await until('S.scanner.before && !$("viewer").open');
@@ -58,7 +58,7 @@ test('after a retake automatic capture waits until the book is back in place', s
   // A photo that lands at the end of the book shows that it is there again.
   await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); await key(' '); await until(`!S.scanner.retake && ${idle} && ${held}`); const n = (await ids()).length; await key(' '); await until(`S.scanner.auto && S.book.shots.length > ${n}`);
   // The last capture taken again leaves the book where it is, and a cancelled one changes nothing.
-  await click('#lastRe'); /* which waits for a photo that automatic capture takes just now */ await until('S.scanner.retake && !S.scanner.auto'); await key(' '); await until('!S.scanner.retake && S.scanner.auto');
+  await click('#lastRe'); /* which waits for a photo that automatic capture takes just now */ await until('S.scanner.retake && !S.scanner.auto'); const again = await ev('S.scanner.retake'), goes = `S.scanner[S.book.shots.at(-1).page === '${again}' ? 'auto' : 'held']`; /* or it took one more meanwhile */ await key(' '); await until(`!S.scanner.retake && ${goes}`); if (await ev('S.scanner.held')) await click('#disarm'); await until('S.scanner.auto');
   await ev(`(retake('${a}'), 1)`); await until('S.scanner.retake'); await key('Escape'); await until('!S.scanner.retake && S.scanner.auto'); await byHand(); assert.equal(await ev('S.scanner.held'), false);
 });
 test('nothing asked for is lost while a photo is on its way', scan(2), async () => {
@@ -125,7 +125,7 @@ test('where no scanner is found it says so, and the pane can be closed', read(1)
 });
 test('without the scanner the pages take the whole width, and taking one again connects it', scan(2), async () => {
   await click('#gear'); await click('#unplug'); await until('S.scanner.status === "off"'); assert.deepEqual([await shown('#scan'), await shown('#connect'), await ev('$("export").classList.contains("primary")')], [false, true, true]); await picture('library');
-  const [a] = await ids(); await toTile(1); await key('r'); await until(`S.scanner.status === "on" && S.scanner.retake === '${a}'`); await until('frames'); await key('r'); assert.equal(await ev('S.scanner.retake'), a); await key('Escape'); await until('!S.scanner.retake'); assert.equal((await ids()).length, 2);
+  const [a] = await ids(); await toTile(1); await key('r'); await until(`S.scanner.status === "on" && S.scanner.retake === '${a}'`); await until('frames && document.activeElement.id === "shoot"'); await key('r'); assert.equal(await ev('S.scanner.retake'), a); await key('Escape'); await until('!S.scanner.retake'); assert.equal((await ids()).length, 2);
 });
 test('a second press does nothing to what comes next', scan(3), async () => {
   const [a, b, c] = await ids();

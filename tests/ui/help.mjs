@@ -16,8 +16,9 @@ export const picture = async name => {
   if (pictures.folder) writeFileSync(join(pictures.folder, name + '.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
 };
 export const total = () => ev('total'), ids = () => ev('S.book.shots.map(s => s.page)');
-export const settled = () => ev('queue.then(() => 1)').then(() => until(idle)); // all that was asked for is done
-export const order = want => until(`S.book?.shots.map(s => s.page).join() === '${want}' && ${idle}`);
+const done = 'Promise.all([queue, turnstile]).then(refresh).catch(() => 0)'; // all that was asked for, and the page knows what came of it
+export const settled = ms => ev(done + '.then(() => 1)').then(() => until(idle, ms));
+export const order = want => until(`S.book?.shots.map(s => s.page).join() === '${want}' && ${idle}`).then(() => settled()); // and it is said
 export const shoot = async () => { const k = await ev('S.book ? S.book.shots.length : 0'); await key(' '); await until(`S.book?.shots.length === ${k + 1} && ${idle}`); };
 export const undo = async () => { await key('z', mod); await settled(); }, redo = async () => { await key('z', mod + 8); await settled(); };
 export const auto = async () => { await ev('(automatic(true), 1)'); await until('S.scanner.auto'); }, byHand = async () => { await ev('(automatic(false), 1)'); await until('!S.scanner.auto && !S.scanner.taking'); await until(idle, 120000); /* on a slow computer pages are turned faster than they are made */ };
@@ -44,7 +45,7 @@ export const keysOf = (...ks) => ev(`${JSON.stringify(ks)}.map(k => list[k].key)
 export const stub = (change, kept = /^$/) => ev(`(() => { window.real ??= api; api = async (p, x) => { const r = ${kept}.test(p) ? {} : await real(p, x); ${change}; return r; }; return refresh(); })()`), honest = () => ev('(api = real, refresh())');
 // All that is said to somebody who listens to the screen
 export const listen = () => ev('(window.heardAll = [], new MutationObserver(() => { const m = $("say").textContent; if (m) heardAll.push(m); }).observe($("say"), { childList: true }), 1)');
-export const heard = async () => { await wait(450); return ev('heardAll.splice(0).join(" | ")'); };
+export const heard = async () => { await ev(done + '.then(() => new Promise(f => setTimeout(f, 450)))'); return ev('heardAll.splice(0).join(" | ")'); };
 // What goes wrong because the test wants it to
 export const forgive = what => { const e = here().errors; e.splice(0, Infinity, ...e.filter(m => !what.test(m))); };
 // What something is once it does not change any more

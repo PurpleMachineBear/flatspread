@@ -8,7 +8,7 @@ test('the focus is never lost to somebody who uses the keys', scan(5), async () 
   // A button that can do no more keeps the focus.
   await ev(`(open('${d}'), 1)`); await on('#vNext'); for (const _ of 'ab') { await key('Enter'); await rest(); assert.deepEqual([await active(), await ev('cur')], ['vNext', e]); } await leave();
   await on('#optsBtn'); assert.equal(await ev('getComputedStyle($("optsBtn")).outlineStyle'), 'solid'); await key('Enter'); assert.equal(await ev('[...document.querySelectorAll("#opts .seg [aria-pressed=true]")].some(b => b !== document.activeElement && getComputedStyle(b).outlineStyle !== "none")'), false); await key('Escape'); assert.equal(await active(), 'optsBtn');
-  await on('#gear'); await key('Enter'); await on('#unplug'); await key('Enter'); await until('S.scanner.status === "off"'); await rest(); assert.equal(await active(), 'gear'); await on('#connect'); await key('Enter'); await until('frames'); await rest(); assert.equal(await active(), 'shoot');
+  await on('#gear'); await key('Enter'); await on('#unplug'); await key('Enter'); await until('S.scanner.status === "off"'); await rest(); assert.equal(await active(), 'gear'); await on('#connect'); await key('Enter'); await until('frames && document.activeElement.id === "shoot"'); await rest(); assert.equal(await active(), 'shoot');
 });
 test('where a page has gone, or come back to, there the keys are', scan(9), async () => {
   const all = await ids(), seen = async id => { await wait(250); assert.deepEqual(await ev('(e => { const r = e.getBoundingClientRect(), b = scroller.getBoundingClientRect(); return [e.dataset.id, r.top >= b.top - 1 && r.bottom <= Math.min(innerHeight, b.bottom) + 1]; })(document.activeElement)'), [id, true]); };
@@ -20,7 +20,7 @@ test('where Space is asked for, it takes the photo', scan(3), async () => {
   const open = async () => { await toTile(3); await key('Enter'); await until('$("viewer").open'); };
   await open(); await on('#vRe'); await key('Enter'); await until('S.scanner.retake && document.activeElement.id === "shoot"'); await key('Escape'); await until('!S.scanner.retake'); await open(); await on('#vMore'); await key('Enter'); await until('!$("menu").hidden'); await ev(`(${item('Insert pages before')}.focus(), 1)`); await key('Enter'); await until('S.scanner.before && document.activeElement.id === "shoot"'); await key(' '); await until(`S.book.shots.length === 4 && ${idle}`);
   // Also when the browser tells that the viewer is closed only after all that.
-  await open(); await ev('(() => { const closed = $("viewer").onclose; $("viewer").onclose = () => setTimeout(() => { closed(); window.late = true; }, 500); window.late = false; return 1; })()'); await on('#vRe'); await key('Enter'); await until('late'); assert.equal(await active(), 'shoot'); await key('Escape'); await until('!S.scanner.retake');
+  await open(); await ev('(() => { const closed = $("viewer").onclose; $("viewer").onclose = () => setTimeout(() => { closed(); window.late = true; }, 500); window.late = false; return 1; })()'); await on('#vRe'); await key('Enter'); await until('late && S.scanner.retake'); await settled(); assert.equal(await active(), 'shoot'); await key('Escape'); await until('!S.scanner.retake');
   await open(); await ev('(late = false, 1)'); await key('Escape'); await on('#optsBtn'); await until('late'); assert.equal(await active(), 'optsBtn');
 });
 test('what Space and Esc do is what is written there', scan(3), async () => {
