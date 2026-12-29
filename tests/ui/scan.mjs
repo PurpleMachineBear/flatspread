@@ -38,7 +38,7 @@ test('a forgotten page is put in where it belongs, and the next one goes to the 
 test('a page is taken again and keeps its place', scan(3), async () => {
   const [a, b, c] = await ids(); await view(3); await click('#vRe'); await until('S.scanner.retake'); assert.match(await text('#armedMsg'), /^Retaking pages 3–4/); await picture('retake'); await key('Escape'); await until('!S.scanner.retake'); assert.equal(await shown('#armed'), false);
   await view(3); await key('r'); await until('S.scanner.retake'); const was = await ev('S.book.shots[1].id'); await key(' '); await until(`!S.scanner.retake && S.book.shots[1].id !== '${was}' && ${idle}`); await order([a, b, c]);
-  assert.equal(await text('#lastName'), 'Last capture: pages 3–4'); assert.equal(await shown('#armed'), false); await undo(); await until(`S.book.shots[1].id === '${was}'`); assert.equal(await text('#toastMsg'), 'Undone: “Retaken: pages 3–4”');
+  assert.equal(await text('#lastName'), 'Last capture: pages 3–4'); assert.equal(await shown('#armed'), false); await undo(); await until(`S.book.shots[1].id === '${was}'`); await settled(); assert.equal(await text('#toastMsg'), 'Undone: “Retaken: pages 3–4”');
   // The viewer goes along when its photo is taken again.
   await view(3); await ev(`api('scanner/shoot', { book: bookId, replace: '${b}' })`); await until(`S.book.shots[1].id !== '${was}' && ${idle}`); assert.match(await text('#vPos'), /^Pages 3–4/); await undo(); await until(`S.book.shots[1].id === '${was}'`); assert.match(await text('#vPos'), /^Pages 3–4/);
 });
