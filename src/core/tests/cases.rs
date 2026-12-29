@@ -3,6 +3,7 @@
 use super::*;
 use crate::core::clean::{clean, even, threshold, tidy, Field};
 use crate::core::light::{self, Lit};
+use crate::core::surface::{place, APART};
 
 impl Scene {
     /// Prints an area of one colour on a page; places are shares of its width and height.
@@ -1107,4 +1108,69 @@ fn a_page_is_never_lost_in_silence() {
     assert!(p.iter().all(|p| !p.blurred), "print that shines through is not blurred");
     s.page[0].pix.fill(236);
     assert!(look(&s.shoot(false)).iter().all(|p| !p.blurred), "nor is nothing");
+}
+
+/// Whatever the lines read, up to where they are no longer believed: a place on the paper keeps its
+/// order, the edges stay the edges, and between them nothing is stretched, so that what stands
+/// upright there does so afterwards.
+#[test]
+fn what_a_line_reads_too_much_stays_beside_the_edges() {
+    for w in 1..=8 {
+        let width = 0.1 * w as f64;
+        for d in -100..=100 {
+            let len = width * (1.0 + APART * d as f64 / 100.0);
+            let at: Vec<f64> = (0..=1000).map(|i| place(width * i as f64 / 1000.0, width, len)).collect();
+            assert!(at[0].abs() < 1e-12 && (at[1000] - len).abs() < 1e-12, "{width} {len}: the edges");
+            assert!(at.windows(2).all(|p| p[1] > p[0]), "{width} {len}: the order");
+            let step = |i: usize| (at[i + 1] - at[i]) * 1000.0 / width;
+            assert!((60..940).all(|i| (step(i) - 1.0).abs() < 1e-6), "{width} {len}: stretched");
+        }
+    }
+}
+
+/// Lines that differ by too much have not met the same two edges, as beside a page that rolls away
+/// at the gutter. The page is then as if nothing were known of how long they read. Where they
+/// agree, one that reads too much beside the gutter no longer bends the whole page.
+#[test]
+fn lines_are_told_their_length_only_if_they_agree() {
+    let mut s = Scene::book(3000, 0.055);
+    s.tilt = 0.006;
+    let src = s.shoot(false);
+    let small = shrink(&src, 1536).unwrap();
+    let mut rel = laser::measure(&s.laser(&src, 1536, 1.0, 0.0), &small, &Rig::default()).unwrap();
+    assert!(rel.long.is_none(), "nothing is known of a scanner that has no calibration");
+    let places = |rel: &Relief| -> Vec<Vec<Pt>> {
+        let all = sheets(&src, PageMode::Double, Some(rel));
+        assert!(all.len() == 2 && all.iter().all(|p| p.laser));
+        all.iter().map(|p| (0..81).map(|i| p.at((i % 9) as f64 / 8.0, (i / 9) as f64 / 8.0)).collect()).collect()
+    };
+    let far = |a: &[Vec<Pt>], b: &[Vec<Pt>]| a.iter().flatten().zip(b.iter().flatten()).fold(0f64, |m, (a, b)| m.max((a.x - b.x).hypot(a.y - b.y)));
+    let plain = places(&rel);
+    let mut with = |long: [f64; 3]| {
+        rel.long = Some(long);
+        places(&rel)
+    };
+    for long in [[0.96, 1.0, 1.03], [1.03, 1.0, 0.96], [0.94, 1.0, 1.0], [1.0, 1.0, 1.07]] {
+        assert_eq!(far(&plain, &with(long)), 0.0, "{long:?} is believed");
+    }
+    assert!(far(&plain, &with([1.0; 3])) < 0.0005);
+    assert!(far(&plain, &with([0.98, 1.0, 1.02])) > 0.002, "lines that agree are not told");
+
+    // The last line reads 2 % too long, all of it beside the gutter: the middle of the page stays.
+    rel.long = None;
+    let spine = plain[0][8 + 4 * 9].x;
+    for (x, d) in rel.line[2].depth.iter_mut().enumerate() {
+        let off = ((x as f64 + 0.5) / rel.w as f64 - spine).abs() * VIEW;
+        *d -= 0.022 * (-(off / 9.0 - 1.0).powi(2) * 4.0).exp();
+    }
+    let middle = |all: Vec<Vec<Pt>>| -> f64 {
+        let e: Vec<f64> = all.iter().zip(&plain).flat_map(|(a, b)| (0..81).filter(|i| (2..7).contains(&(i % 9))).map(|i| a[i].x - b[i].x).collect::<Vec<_>>()).collect();
+        let m = e.iter().sum::<f64>() / e.len() as f64;
+        (e.iter().map(|e| (e - m).powi(2)).sum::<f64>() / e.len() as f64).sqrt()
+    };
+    let before = middle(places(&rel));
+    rel.long = Some([1.0; 3]);
+    let after = middle(places(&rel));
+    println!("the middle moves by {before:.5} without and {after:.5} with it");
+    assert!(after < 0.7 * before);
 }

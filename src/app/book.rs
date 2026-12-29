@@ -12,7 +12,7 @@ type Extra = Vec<(String, Json)>;
 const FORMAT: i64 = 1;
 
 /// Rises when processing improves; older pages are made again from their photos.
-pub const ENGINE: i64 = 12;
+pub const ENGINE: i64 = 13;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageInfo {

@@ -58,6 +58,19 @@ is compiled in.
    edges. It is right, and up to 15 times better on simulated sheets rolled askew. On 142 real
    pages of open books it left lines as bent as this simpler model does (0.13 and 0.10 mm in the
    median, before any text is used), so the simpler one stayed.
+
+   The three lines never read the same paper equally long: with the maker's formula they differ by
+   about 1 %, and by more where an edge is not seen well. Drawn out to one length, all of that
+   tilts what stands upright beside the gutter. So the part that is the same on every page is
+   taken off (`LONG`), and what is left stays beside the edges, two thirds of it at the gutter.
+   Lines that still differ by more than 5 % have not met the same two edges, and are drawn out as
+   they are. Measured on the pale boxes of one book, which nothing else in the program sees: on 76
+   left pages they stood off upright by 0.27 mm instead of 0.57 in the median, 0.74 instead of
+   1.78 for the worst tenth, and by more than 1 mm on 4 pages instead of 27; on 66 right pages,
+   0.18 instead of 0.19 and 0.33 instead of 0.51. Four of the left pages got worse by more than 0.2
+   mm. Where dark print stands beside the gutter it was upright before, thanks to step 4, and is
+   so now: of 1,048 margins 15 got worse by more than 0.2 mm and 6 better. The numbers come from
+   one scanner; without its calibration nothing of this is done.
 4. **Lines of text.** What is left over is measured on the text itself: neighbouring strips of the
    page are matched at several heights and widths, and one smooth surface is fitted to all the
    offsets at once (`Sheet::align`). Nothing is changed where there is nothing to read or where

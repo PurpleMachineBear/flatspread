@@ -33,6 +33,9 @@ pub const DROP: f64 = 15.5;
 /// the text of 90 captures of three books, each of which alone gives the same: only so is print
 /// as level in the middle of a page as at its ends, and a page equally tall over its width.
 const GAIN: [f64; 3] = [1.05, 1.0, 0.95];
+/// How long the same paper reads along each line with that formula. Measured on print that stands
+/// upright beside the gutter, on one scanner; other books give nearly the same.
+const LONG: [f64; 3] = [0.9954, 0.9975, 1.0071];
 
 /// How lines on the picture translate to heights on one particular scanner.
 #[derive(Default)]
@@ -86,6 +89,11 @@ impl Rig {
         LINES[k].home(x) + self.off[k].0 + self.off[k].1 * (x - 0.5)
     }
 
+    /// How long the same paper reads along each line, where that is known.
+    pub fn long(&self) -> Option<[f64; 3]> {
+        self.maker.map(|_| LONG)
+    }
+
     /// Distance from the camera of whatever shows line k at a point of the picture (desk = 1).
     pub fn depth(&self, k: usize, x: f64, y: f64) -> f64 {
         match &self.maker {
@@ -115,6 +123,7 @@ pub struct Relief {
     pub w: usize,
     pub line: Vec<Trace>,
     pub moved: Vec<bool>, // columns of the picture, in equal parts, where the paper did not lie still
+    pub long: Option<[f64; 3]>, // see `Rig::long`
 }
 
 /// Measures the red lines. `photo` is the matching ordinary picture, used to cancel red ink
@@ -188,7 +197,7 @@ pub fn measure(m: &Img, plain: &Img, rig: &Rig) -> Option<Relief> {
         Trace { depth: smoothed, y, ok }
     });
     let good: usize = line.iter().map(|t| t.ok.iter().filter(|&&o| o).count()).sum();
-    (good >= w / 3).then_some(Relief { w, line, moved: Vec::new() })
+    (good >= w / 3).then_some(Relief { w, line, moved: Vec::new(), long: rig.long() })
 }
 
 /// Where to look for each line: anything up to about 7 cm above the desk.

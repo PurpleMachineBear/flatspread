@@ -11,6 +11,49 @@ struct Row {
     length: f64,
 }
 
+/// Lines that differ by a larger part of the width do not run between the same two edges.
+pub(super) const APART: f64 = 0.05;
+
+/// The width of the paper, if the lines agree on it well enough to be told what each has too much.
+fn agreed(lengths: [f64; 3]) -> Option<f64> {
+    let width = percentile(&lengths, 0.5);
+    let (lo, hi) = lengths.iter().fold((f64::MAX, 0f64), |(a, b), &v| (a.min(v), b.max(v)));
+    (hi - lo <= APART * width).then_some(width)
+}
+
+/// Where a place on the paper, so far from its outer edge, is on a line that reads `len` for
+/// `width`. What the line has too much or too little is beside the edges, a third of it at the
+/// outer one: all between them keeps its size, and print that stands upright stays so.
+pub(super) fn place(a: f64, width: f64, len: f64) -> f64 {
+    const OUTER: f64 = 0.35;
+    const REACH: f64 = 1.5;
+    let out = OUTER * (len - width);
+    let gut = len - width - out;
+    let (near, far) = (REACH * out.abs(), REACH * gut.abs());
+    if a < near {
+        a * (near + out) / near
+    } else if a <= width - far {
+        a + out
+    } else {
+        len - (width - a) * (far + gut) / far
+    }
+}
+
+impl Row {
+    /// Lays the paper, of this length, out so that equal steps are equal places on a page of this width.
+    fn lay(&mut self, len: f64, width: f64, side: Side) {
+        let old = std::mem::take(&mut self.p);
+        let turn = |t: f64| if side == Side::Left { t } else { 1.0 - t };
+        self.p = (0..=N)
+            .map(|i| {
+                let t = clamp(turn(place(turn(i as f64 / N as f64) * width, width, len) / len), 0.0, 1.0) * N as f64;
+                let j = (t as usize).min(N - 1);
+                std::array::from_fn(|c| old[j][c] + (old[j + 1][c] - old[j][c]) * (t - j as f64))
+            })
+            .collect();
+    }
+}
+
 /// A column of paper: a straight line in space, x and z as functions of y - yc.
 #[derive(Clone, Copy)]
 struct Column {
@@ -41,14 +84,21 @@ impl View {
 pub fn laser_sheet(rel: &Relief, o: &Outline, l: Edge, r: Edge, side: Side) -> Option<Sheet> {
     let n = o.w as f64;
     let cy = o.h as f64 / n / 2.0;
-    let rows: Vec<Row> = (0..rel.line.len()).filter_map(|k| unroll(rel, k, |y| l.at(y * n) / n, |y| r.at(y * n) / n, cy, side, o)).collect();
+    let mut rows: Vec<Row> = (0..rel.line.len()).filter_map(|k| unroll(rel, k, |y| l.at(y * n) / n, |y| r.at(y * n) / n, cy, side, o)).collect();
     if rows.len() < 2 {
         return None;
     }
     let lengths: Vec<f64> = rows.iter().map(|r| r.length).collect();
-    let width = percentile(&lengths, 0.5);
+    let mut width = percentile(&lengths, 0.5);
     if lengths.iter().any(|v| (v / width - 1.0).abs() > 0.06) {
         return None; // the lines disagree: something else is in view
+    }
+    if let (Some(long), [a, b, c], true) = (rel.long, &lengths[..], side != Side::Single) {
+        let own = [a / long[0], b / long[1], c / long[2]];
+        if let Some(w) = agreed(own) {
+            width = w;
+            rows.iter_mut().zip(own).for_each(|(r, len)| r.lay(len, w, side));
+        }
     }
     let q = rows.len() as f64;
     let view = View { cy, yc: rows.iter().fold(0.0, |s, r| s + r.p[N / 2][1] / q) };
