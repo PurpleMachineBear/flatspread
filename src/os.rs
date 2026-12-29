@@ -298,15 +298,20 @@ mod mac {
         }
         Err("the scanner bridge did not start".into())
     }
+    pub fn quit() {}
 }
 
 #[cfg(not(target_os = "macos"))]
 mod other {
     use crate::device::{usb, Source};
     use crate::sys::command;
-    use std::path::Path;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
+
+    static BROWSER: AtomicU32 = AtomicU32::new(0);
 
     fn run(c: &mut Command) -> bool {
         let Ok(mut c) = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
@@ -314,22 +319,89 @@ mod other {
         true
     }
 
-    /// Opens a browser window and stays until a signal ends the program.
+    fn has(name: &str) -> bool {
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+    }
+
+    /// A persistent browser profile per library so Chromium runs as its own process (closing the
+    /// window ends Flatspread) and remembers the window size without touching the user's browser.
+    fn profile(root: &Path) -> (PathBuf, bool) {
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut h = 0xcbf29ce484222325u64;
+        for &b in key.as_os_str().as_encoded_bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|d| d.is_absolute())
+            .or_else(|| Some(std::env::home_dir()?.join(".cache")));
+        if let Some(dir) = base.map(|b| b.join(format!("flatspread/browser-{h:016x}"))) {
+            if std::fs::create_dir_all(&dir).is_ok() {
+                return (dir, false);
+            }
+        }
+        (std::env::temp_dir().join(format!("flatspread-browser-{}", std::process::id())), true)
+    }
+
+    /// Opens an isolated Chromium app window and returns when it is closed, or falls back to the
+    /// default browser until a signal ends the program.
     pub fn window(app: &Arc<crate::app::api::App>) {
         let url = app.url();
         // Without such a page there is only the plain address.
         let at = app.entrance().map_or(url.clone(), |p| format!("file://{}", crate::sys::percent(p.canonicalize().unwrap_or(p).as_os_str().as_encoded_bytes())));
-        let app = format!("--app={at}");
-        let own = ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"].iter().any(|b| run(command(b).arg(&app)));
-        if !own {
-            run(command("xdg-open").arg(&at));
+        let (dir, temp) = profile(app.root());
+        let app_arg = format!("--app={at}");
+        let mut user_data = OsString::from("--user-data-dir=");
+        user_data.push(&dir);
+        let mut child = None;
+        for b in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+            let mut c = command(b);
+            c.arg(&app_arg)
+                .arg("--class=flatspread")
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .arg("--password-store=basic")
+                .arg(&user_data)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Ok(p) = c.spawn() {
+                child = Some(p);
+                break;
+            }
         }
+        if let Some(mut c) = child {
+            BROWSER.store(c.id(), Ordering::Relaxed);
+            let _ = c.wait();
+            BROWSER.store(0, Ordering::Relaxed);
+            if temp {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            return;
+        }
+        run(command("xdg-open").arg(&at));
         println!("Flatspread is running at {url} - press Ctrl-C to quit.");
         loop {
             std::thread::park();
         }
     }
-    pub fn alert(_: &str) {}
+
+    pub fn quit() {
+        let pid = BROWSER.swap(0, Ordering::Relaxed);
+        if pid != 0 {
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            unsafe { kill(pid as i32, 15) };
+        }
+    }
+
+    pub fn alert(m: &str) {
+        if has("zenity") {
+            let _ = command("zenity").args(["--error", "--no-markup", "--title=Flatspread", "--text", m]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        } else if has("kdialog") {
+            let _ = command("kdialog").args(["--title", "Flatspread", "--error", m]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
     pub fn languages() -> Vec<String> {
         ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty())).into_iter().collect()
     }
@@ -341,7 +413,6 @@ mod other {
     }
     /// How to ask for a folder, if one of the two programs for that is here.
     pub fn chooser() -> Option<fn(&Path) -> Option<std::path::PathBuf>> {
-        let has = |name: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()));
         if has("zenity") {
             Some(|from| answer(command("zenity").args(["--file-selection", "--directory"]).arg(format!("--filename={}/", from.display()))))
         } else if has("kdialog") {
