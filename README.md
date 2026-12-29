@@ -162,9 +162,11 @@ there is one, else in your browser. Closing that window does not end it; Ctrl-C 
 To export into a folder of your choice it needs `zenity` or `kdialog`; Ubuntu's desktop comes with the
 first.
 
-Text recognition also needs [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases). Unless
-your distribution has it, unpack a release and name its library:
-`FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread`
+Text recognition also needs [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases), or
+[OpenVINO](https://docs.openvino.ai) to run on an Intel GPU. Unless your distribution provides them
+under their standard names, name the library:
+`FLATSPREAD_ONNXRUNTIME=/path/to/libonnxruntime.so build/flatspread` or
+`FLATSPREAD_OPENVINO=/path/to/libopenvino_c.so build/flatspread`
 
 ## Use
 

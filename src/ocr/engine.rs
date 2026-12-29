@@ -1,4 +1,4 @@
-//! The neural networks (PP-OCRv5): Core ML on macOS, ONNX Runtime elsewhere.
+//! The neural networks (PP-OCRv5): Core ML on macOS, OpenVINO or ONNX Runtime elsewhere.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
@@ -21,13 +21,23 @@ pub const WIDEST: usize = 2880;
 pub const HIGH: usize = 48;
 /// Empty columns after a strip. With less the reader misses spaces, a fifth of them without any.
 const AFTER: usize = 320;
+/// Fixed widths for accelerators that compile a model per shape (Neural Engine, Intel GPU).
+const WIDTHS: [usize; 6] = [320, 640, 960, 1280, 1920, WIDEST];
 
 pub fn open(models: &Path) -> Result<(Box<dyn Detect>, Box<dyn Read>), String> {
     #[cfg(all(target_os = "macos", not(test)))]
     if models.join("det.mlmodelc").exists() {
         return coreml::open(models);
     }
+    if let Some(r) = openvino::open(models) {
+        return r;
+    }
     onnx::open(models)
+}
+
+fn best_letters(out: &[f32], letters: usize) -> (Vec<i32>, Vec<f32>) {
+    let best = |p: &[f32]| p.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i as i32, v) } else { b });
+    out.chunks_exact(letters).map(best).unzip()
 }
 
 #[cfg(all(target_os = "macos", not(test)))] // the object file is linked into the app only
@@ -80,8 +90,6 @@ mod coreml {
         }
     }
 
-    /// The model knows only these sizes, for the sake of the Neural Engine.
-    const WIDTHS: [usize; 6] = [320, 640, 960, 1280, 1920, WIDEST];
     struct Reader(Model);
     impl Read for Reader {
         fn shape(&self, w: usize) -> (usize, usize) {
@@ -259,8 +267,7 @@ mod onnx {
         fn run(&mut self, x: &mut [f32], n: usize, w: usize) -> Result<(Vec<i32>, Vec<f32>), String> {
             let (steps, letters) = (n * w / 8, self.1);
             let o = self.0.run(x, [n, 3, HIGH, w], steps * letters)?;
-            let best = |p: &[f32]| p.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i as i32, v) } else { b });
-            Ok(o.get(steps * letters).chunks_exact(letters).map(best).unzip())
+            Ok(best_letters(o.get(steps * letters), letters))
         }
     }
 
@@ -268,5 +275,361 @@ mod onnx {
         let letters = super::super::alphabet().len() + 1;
         let a = Api::load()?;
         Ok((Box::new(Session::open(&a, &models.join("det.onnx"))?), Box::new(Reader(Session::open(&a, &models.join("rec.onnx"))?, letters))))
+    }
+}
+
+/// OpenVINO runs the same ONNX models on an Intel GPU when installed.
+mod openvino {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ptr::{null, null_mut};
+    use std::sync::{Arc, Mutex};
+
+    extern "C" {
+        fn dlopen(name: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    type P = *mut c_void;
+    const F32: c_int = 4;
+
+    #[repr(C)]
+    struct AvailableDevices {
+        devices: *mut *mut c_char,
+        size: usize,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Dim {
+        min: i64,
+        max: i64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PartialShape {
+        rank: Dim,
+        dims: *mut Dim,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Shape {
+        rank: i64,
+        dims: *mut i64,
+    }
+    #[repr(C)]
+    struct Property {
+        key: *const c_char,
+        value: *const c_void,
+    }
+
+    struct Api {
+        core: P,
+        compile_lock: Mutex<()>,
+        last_err: Option<unsafe extern "C" fn() -> *const c_char>,
+        err_info: Option<unsafe extern "C" fn(c_int) -> *const c_char>,
+        core_free: unsafe extern "C" fn(P),
+        read_model: unsafe extern "C" fn(P, *const c_char, *const c_char, *mut P) -> c_int,
+        model_free: unsafe extern "C" fn(P),
+        ps_static: unsafe extern "C" fn(i64, *const i64, *mut PartialShape) -> c_int,
+        ps_free: unsafe extern "C" fn(*mut PartialShape),
+        reshape: unsafe extern "C" fn(P, PartialShape) -> c_int,
+        compile: unsafe extern "C" fn(P, P, *const c_char, usize, *mut P, ...) -> c_int,
+        compile_props: Option<unsafe extern "C" fn(P, P, *const c_char, usize, *const Property, *mut P) -> c_int>,
+        cm_free: unsafe extern "C" fn(P),
+        create_req: unsafe extern "C" fn(P, *mut P) -> c_int,
+        req_free: unsafe extern "C" fn(P),
+        shape_create: unsafe extern "C" fn(i64, *const i64, *mut Shape) -> c_int,
+        shape_free: unsafe extern "C" fn(*mut Shape) -> c_int,
+        tensor_from_host: unsafe extern "C" fn(c_int, Shape, P, *mut P) -> c_int,
+        tensor_free: unsafe extern "C" fn(P),
+        set_input: unsafe extern "C" fn(P, P) -> c_int,
+        infer: unsafe extern "C" fn(P) -> c_int,
+        get_output: unsafe extern "C" fn(P, *mut P) -> c_int,
+        tensor_size: unsafe extern "C" fn(P, *mut usize) -> c_int,
+        tensor_data: unsafe extern "C" fn(P, *mut P) -> c_int,
+    }
+    unsafe impl Send for Api {}
+    unsafe impl Sync for Api {}
+
+    impl Drop for Api {
+        fn drop(&mut self) {
+            if !self.core.is_null() {
+                unsafe { (self.core_free)(self.core) }
+            }
+        }
+    }
+
+    unsafe fn sym<T>(lib: P, name: &CStr) -> Result<T, String> {
+        let p = dlsym(lib, name.as_ptr());
+        if p.is_null() {
+            return Err(format!("OpenVINO symbol {} is missing", name.to_string_lossy()));
+        }
+        Ok(std::mem::transmute_copy(&p))
+    }
+
+    unsafe fn opt_sym<T>(lib: P, name: &CStr) -> Option<T> {
+        let p = dlsym(lib, name.as_ptr());
+        (!p.is_null()).then(|| std::mem::transmute_copy(&p))
+    }
+
+    impl Api {
+        fn load() -> Option<Result<(Arc<Api>, CString), String>> {
+            let own = std::env::var("FLATSPREAD_OPENVINO").ok().filter(|s| !s.is_empty());
+            let explicit = own.is_some();
+            let names: Vec<&str> = match &own {
+                Some(p) => vec![p.as_str()],
+                None => vec!["libopenvino_c.so"],
+            };
+            unsafe {
+                const NOW: c_int = 2;
+                let lib = names.iter().filter_map(|n| CString::new(*n).ok()).map(|n| dlopen(n.as_ptr(), NOW)).find(|l| !l.is_null());
+                let Some(lib) = lib else {
+                    return explicit.then(|| Err("FLATSPREAD_OPENVINO could not be loaded".into()));
+                };
+                match Self::init(lib, explicit) {
+                    Ok(Some(v)) => Some(Ok(v)),
+                    Ok(None) => None,
+                    Err(e) => explicit.then_some(Err(e)),
+                }
+            }
+        }
+
+        unsafe fn init(lib: P, explicit: bool) -> Result<Option<(Arc<Api>, CString)>, String> {
+            let core_create: unsafe extern "C" fn(*mut P) -> c_int = sym(lib, c"ov_core_create")?;
+            let get_devices: unsafe extern "C" fn(P, *mut AvailableDevices) -> c_int = sym(lib, c"ov_core_get_available_devices")?;
+            let free_devices: unsafe extern "C" fn(*mut AvailableDevices) -> c_int = sym(lib, c"ov_available_devices_free")?;
+            let mut core = null_mut();
+            let api = Api {
+                core: null_mut(),
+                compile_lock: Mutex::new(()),
+                last_err: opt_sym(lib, c"ov_get_last_err_msg"),
+                err_info: opt_sym(lib, c"ov_get_error_info"),
+                core_free: sym(lib, c"ov_core_free")?,
+                read_model: sym(lib, c"ov_core_read_model")?,
+                model_free: sym(lib, c"ov_model_free")?,
+                ps_static: sym(lib, c"ov_partial_shape_create_static")?,
+                ps_free: sym(lib, c"ov_partial_shape_free")?,
+                reshape: sym(lib, c"ov_model_reshape_single_input")?,
+                compile: sym(lib, c"ov_core_compile_model")?,
+                compile_props: opt_sym(lib, c"ov_core_compile_model_props"),
+                cm_free: sym(lib, c"ov_compiled_model_free")?,
+                create_req: sym(lib, c"ov_compiled_model_create_infer_request")?,
+                req_free: sym(lib, c"ov_infer_request_free")?,
+                shape_create: sym(lib, c"ov_shape_create")?,
+                shape_free: sym(lib, c"ov_shape_free")?,
+                tensor_from_host: sym(lib, c"ov_tensor_create_from_host_ptr")?,
+                tensor_free: sym(lib, c"ov_tensor_free")?,
+                set_input: sym(lib, c"ov_infer_request_set_input_tensor")?,
+                infer: sym(lib, c"ov_infer_request_infer")?,
+                get_output: sym(lib, c"ov_infer_request_get_output_tensor")?,
+                tensor_size: sym(lib, c"ov_tensor_get_size")?,
+                tensor_data: sym(lib, c"ov_tensor_data")?,
+            };
+            api.check(core_create(&mut core))?;
+            let mut api = api;
+            api.core = core;
+
+            let mut list = AvailableDevices { devices: null_mut(), size: 0 };
+            api.check(get_devices(api.core, &mut list))?;
+            let devices: Vec<String> = if list.devices.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(list.devices, list.size)
+                    .iter()
+                    .filter(|p| !p.is_null())
+                    .map(|&p| CStr::from_ptr(p).to_string_lossy().into_owned())
+                    .collect()
+            };
+            let _ = free_devices(&mut list);
+
+            let want = std::env::var("FLATSPREAD_OPENVINO_DEVICE").ok().filter(|s| !s.is_empty());
+            let device = match want {
+                Some(d) => d,
+                None if devices.iter().any(|d| d == "GPU" || d.starts_with("GPU.")) => "GPU".into(),
+                None => {
+                    return if explicit {
+                        Err(format!("OpenVINO found no GPU (available: {})", devices.join(", ")))
+                    } else {
+                        Ok(None)
+                    };
+                }
+            };
+            let device = CString::new(device).map_err(|e| e.to_string())?;
+            Ok(Some((Arc::new(api), device)))
+        }
+
+        unsafe fn check(&self, status: c_int) -> Result<(), String> {
+            if status == 0 {
+                return Ok(());
+            }
+            if let Some(f) = self.last_err {
+                let p = f();
+                if !p.is_null() {
+                    let s = CStr::from_ptr(p).to_string_lossy();
+                    if !s.is_empty() {
+                        return Err(s.into_owned());
+                    }
+                }
+            }
+            if let Some(f) = self.err_info {
+                let p = f(status);
+                if !p.is_null() {
+                    return Err(CStr::from_ptr(p).to_string_lossy().into_owned());
+                }
+            }
+            Err(format!("OpenVINO error {status}"))
+        }
+    }
+
+    struct Compiled {
+        api: Arc<Api>,
+        cm: P,
+        req: P,
+    }
+    unsafe impl Send for Compiled {}
+    impl Drop for Compiled {
+        fn drop(&mut self) {
+            unsafe {
+                (self.api.req_free)(self.req);
+                (self.api.cm_free)(self.cm);
+            }
+        }
+    }
+
+    struct Output<'a> {
+        api: &'a Api,
+        tensor: P,
+        data: *const f32,
+    }
+    impl Drop for Output<'_> {
+        fn drop(&mut self) {
+            unsafe { (self.api.tensor_free)(self.tensor) }
+        }
+    }
+    impl Output<'_> {
+        fn get(&self, n: usize) -> &[f32] {
+            unsafe { std::slice::from_raw_parts(self.data, n) }
+        }
+    }
+
+    /// Compiles each static shape on first use; dynamic GPU shapes recompile kernels per width.
+    struct Model {
+        api: Arc<Api>,
+        path: CString,
+        device: CString,
+        /// The detector overflows half precision (GPU default), so it runs in 32-bit floats.
+        f32_only: bool,
+        built: HashMap<[usize; 4], Compiled>,
+    }
+
+    impl Model {
+        fn new(api: &Arc<Api>, path: &Path, device: &CString, f32_only: bool) -> Result<Model, String> {
+            let path = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+            Ok(Model { api: api.clone(), path, device: device.clone(), f32_only, built: HashMap::new() })
+        }
+
+        fn compile(&self, dims: [usize; 4]) -> Result<Compiled, String> {
+            let _guard = self.api.compile_lock.lock().unwrap();
+            let d = dims.map(|v| v as i64);
+            unsafe {
+                let mut m = null_mut();
+                self.api.check((self.api.read_model)(self.api.core, self.path.as_ptr(), null(), &mut m))?;
+                let mut ps = PartialShape { rank: Dim { min: 0, max: 0 }, dims: null_mut() };
+                let r = self.api.check((self.api.ps_static)(4, d.as_ptr(), &mut ps)).and_then(|()| {
+                    let r = self.api.check((self.api.reshape)(m, ps));
+                    (self.api.ps_free)(&mut ps);
+                    r
+                });
+                let mut cm = null_mut();
+                let r = r.and_then(|()| {
+                    let st = if self.f32_only {
+                        if let Some(f) = self.api.compile_props {
+                            let prop = Property { key: c"INFERENCE_PRECISION_HINT".as_ptr(), value: c"f32".as_ptr() as *const c_void };
+                            f(self.api.core, m, self.device.as_ptr(), 1, &prop, &mut cm)
+                        } else {
+                            (self.api.compile)(self.api.core, m, self.device.as_ptr(), 2, &mut cm, c"INFERENCE_PRECISION_HINT".as_ptr(), c"f32".as_ptr())
+                        }
+                    } else {
+                        (self.api.compile)(self.api.core, m, self.device.as_ptr(), 0, &mut cm)
+                    };
+                    self.api.check(st)
+                });
+                (self.api.model_free)(m);
+                r?;
+                let mut req = null_mut();
+                if let Err(e) = self.api.check((self.api.create_req)(cm, &mut req)) {
+                    (self.api.cm_free)(cm);
+                    return Err(e);
+                }
+                Ok(Compiled { api: self.api.clone(), cm, req })
+            }
+        }
+
+        fn run(&mut self, x: &mut [f32], dims: [usize; 4], count: usize) -> Result<Output<'_>, String> {
+            assert_eq!(x.len(), dims.iter().product::<usize>());
+            if !self.built.contains_key(&dims) {
+                let c = self.compile(dims)?;
+                self.built.insert(dims, c);
+            }
+            let req = self.built[&dims].req;
+            let a = &self.api;
+            let d = dims.map(|v| v as i64);
+            unsafe {
+                let mut shape = Shape { rank: 0, dims: null_mut() };
+                a.check((a.shape_create)(4, d.as_ptr(), &mut shape))?;
+                let mut tin = null_mut();
+                let r = a.check((a.tensor_from_host)(F32, shape, x.as_mut_ptr() as P, &mut tin));
+                let _ = (a.shape_free)(&mut shape);
+                r?;
+                let r = a.check((a.set_input)(req, tin)).and_then(|()| a.check((a.infer)(req)));
+                (a.tensor_free)(tin);
+                r?;
+                let mut tout = null_mut();
+                a.check((a.get_output)(req, &mut tout))?;
+                let mut o = Output { api: a, tensor: tout, data: null() };
+                let mut n = 0usize;
+                a.check((a.tensor_size)(tout, &mut n))?;
+                if n != count {
+                    return Err("unexpected result".into());
+                }
+                let mut ptr = null_mut();
+                a.check((a.tensor_data)(tout, &mut ptr))?;
+                o.data = ptr as *const f32;
+                Ok(o)
+            }
+        }
+    }
+
+    impl Detect for Model {
+        fn run(&mut self, x: &mut [f32], w: usize, h: usize) -> Result<Vec<f32>, String> {
+            Ok(Model::run(self, x, [1, 3, h, w], w * h)?.get(w * h).to_vec())
+        }
+    }
+
+    struct Reader(Model, usize);
+    impl Read for Reader {
+        fn shape(&self, w: usize) -> (usize, usize) {
+            (4, WIDTHS.into_iter().find(|&k| k >= w + AFTER).unwrap_or(WIDEST))
+        }
+        fn run(&mut self, x: &mut [f32], n: usize, w: usize) -> Result<(Vec<i32>, Vec<f32>), String> {
+            let (steps, letters) = (n * w / 8, self.1);
+            let o = self.0.run(x, [n, 3, HIGH, w], steps * letters)?;
+            Ok(best_letters(o.get(steps * letters), letters))
+        }
+    }
+
+    pub fn open(models: &Path) -> Option<Result<(Box<dyn Detect>, Box<dyn Read>), String>> {
+        let (a, device) = match Api::load()? {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let letters = super::super::alphabet().len() + 1;
+        let open = || -> Result<(Box<dyn Detect>, Box<dyn Read>), String> {
+            Ok((
+                Box::new(Model::new(&a, &models.join("det.onnx"), &device, true)?),
+                Box::new(Reader(Model::new(&a, &models.join("rec.onnx"), &device, false)?, letters)),
+            ))
+        };
+        Some(open())
     }
 }
